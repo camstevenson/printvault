@@ -9,11 +9,46 @@ final class PrintVaultAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+@MainActor
+private final class AboutWindowController: NSObject, NSWindowDelegate {
+    static let shared = AboutWindowController()
+
+    private var window: NSWindow?
+
+    func show(modelContainer: ModelContainer) {
+        if let existing = window, existing.isVisible {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let hostingController = NSHostingController(
+            rootView: AboutView().modelContainer(modelContainer)
+        )
+        let aboutWindow = NSWindow(contentViewController: hostingController)
+        aboutWindow.title = "About PrintVault"
+        aboutWindow.styleMask = [.titled, .closable]
+        aboutWindow.isReleasedWhenClosed = false
+        aboutWindow.isExcludedFromWindowsMenu = true
+        aboutWindow.isRestorable = false
+        aboutWindow.delegate = self
+        aboutWindow.center()
+        aboutWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.window = aboutWindow
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === window {
+            window = nil
+        }
+    }
+}
+
 @main
 struct PrintVaultApp: App {
     private static let logger = Logger(subsystem: "com.printvault.PrintVault", category: "App")
 
-    @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(PrintVaultAppDelegate.self) private var appDelegate
     let sharedModelContainer: ModelContainer
     let persistenceWarning: String?
@@ -66,16 +101,21 @@ struct PrintVaultApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             PrintVaultCommands {
-                openWindow(id: "about")
+                AboutWindowController.shared.show(modelContainer: sharedModelContainer)
             }
         }
 
-        Window("About PrintVault", id: "about") {
-            AboutView()
+        Window("3D Preview", id: "preview") {
+            ExpandedPreview3DWindow(
+                previewState: PreviewWindowState.shared,
+                slicerService: SlicerService.shared
+            )
+            .frame(minWidth: 560, minHeight: 420)
         }
         .modelContainer(sharedModelContainer)
         .windowStyle(.titleBar)
-        .windowResizability(.contentSize)
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 920, height: 680)
         .restorationBehavior(.disabled)
 
         Settings {

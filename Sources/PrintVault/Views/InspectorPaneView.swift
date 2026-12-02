@@ -10,6 +10,7 @@ struct InspectorPaneView: View {
     @Bindable var vlmService: VLMCategorizerService
     let onOpenSlicerSettings: () -> Void
     let onOpenAICategorize: () -> Void
+    var onExpandPreview: (() -> Void)? = nil
     var containingGroup: ModelGroup? = nil
     var watchedFolderPaths: [String] = []
     var onSelectSiblingPart: ((PrintFileItem) -> Void)? = nil
@@ -28,7 +29,6 @@ struct InspectorPaneView: View {
     @State private var newTagText: String = ""
     @State private var hoveredRating: Int?
     @State private var slicerFeedbackBanner: LocalizedStringResource?
-    @State private var showExpandedPreview: Bool = false
     @State private var classifyingItemPath: String?
     @State private var aiClassificationTask: Task<Void, Never>?
     @State private var aiFeedbackText: String?
@@ -43,7 +43,7 @@ struct InspectorPaneView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Top 3D Viewport
-            Preview3DView(item: item, onExpand: { showExpandedPreview = true })
+            Preview3DView(item: item, onExpand: onExpandPreview)
                 .frame(height: 295)
                 .clipped()
 
@@ -424,9 +424,6 @@ struct InspectorPaneView: View {
                 }
                 .padding(14)
             }
-        }
-        .sheet(isPresented: $showExpandedPreview) {
-            ExpandedPreview3DSheet(item: item, slicerService: slicerService)
         }
         .onChange(of: item.filePath) {
             flushPendingNotesSave()

@@ -362,67 +362,137 @@ private struct ViewportHUDIconButton: View {
     }
 }
 
-// MARK: - Expanded Fullscreen 3D Preview Sheet
+// MARK: - Shared Preview Window State
 
-struct ExpandedPreview3DSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let item: PrintFileItem
-    let slicerService: SlicerService
+@MainActor
+@Observable
+final class PreviewWindowState {
+    static let shared = PreviewWindowState()
+
+    var filePath: String?
+    var isWindowVisible: Bool = false
+
+    private init() {}
+}
+
+// MARK: - Resizable 3D Preview Window
+
+struct ExpandedPreview3DWindow: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    @Bindable var previewState: PreviewWindowState
+    @Bindable var slicerService: SlicerService
+
+    @State private var item: PrintFileItem?
+    @FocusState private var isWindowFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayTitle)
-                        .font(.headline)
-                    HStack(spacing: 10) {
-                        Text(item.fileName)
-                        if item.hasDimensions {
-                            Text("• \(item.formattedDimensions)")
-                        }
-                        if item.triangleCount > 0 {
-                            Text("• \(item.triangleCount.formatted()) triangles")
-                        }
-                        if item.estimatedVolumeCm3 > 0 {
-                            Text(String(format: "• %.1f cm³ (~%.1f g / %@)", item.estimatedVolumeCm3, item.estimatedPLAWeightGrams, item.formattedEstimatedFilamentLength))
+        Group {
+            if let item {
+                Preview3DView(item: item)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .navigationTitle(item.displayTitle)
+                    .navigationSubtitle(subtitleText(for: item))
+                    .toolbar {
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([item.fileURL])
+                            } label: {
+                                Label("Reveal in Finder", systemImage: "folder")
+                            }
+                            .help("Reveal in Finder")
+
+                            Menu {
+                                Section("Send to Specific Slicer") {
+                                    ForEach(slicerService.profiles) { profile in
+                                        Button {
+                                            Task {
+                                                _ = await slicerService.sendToSlicer(items: [item], using: profile)
+                                            }
+                                        } label: {
+                                            Label(
+                                                slicerService.isInstalled(profile) ? profile.name : "\(profile.name) (Configure Path)",
+                                                systemImage: profile.iconSystemName
+                                            )
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label("Send to \(slicerService.defaultProfile.name)", systemImage: "paperplane.fill")
+                            } primaryAction: {
+                                Task {
+                                    _ = await slicerService.sendToSlicer(items: [item], using: slicerService.defaultProfile)
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .help("Send to \(slicerService.defaultProfile.name)")
                         }
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    Task {
-                        _ = await slicerService.sendToSlicer(items: [item])
-                    }
-                } label: {
-                    Label("Send to \(slicerService.defaultProfile.name)", systemImage: "paperplane.fill")
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("Close") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
+            } else {
+                ContentUnavailableView(
+                    "No 3D Model Selected",
+                    systemImage: "cube.transparent",
+                    description: Text("Select a model in PrintVault to inspect it in 3D.")
+                )
+                .navigationTitle("3D Preview")
+                .navigationSubtitle("")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(Color(nsColor: .windowBackgroundColor))
-
-            Divider()
-
-            Preview3DView(item: item)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 860, minHeight: 620)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .focusable()
+        .focused($isWindowFocused)
         .focusEffectDisabled()
         .onKeyPress(.space) {
-            dismiss()
+            dismissWindow(id: "preview")
             return .handled
         }
+        .onKeyPress(.escape) {
+            dismissWindow(id: "preview")
+            return .handled
+        }
+        .onAppear {
+            previewState.isWindowVisible = true
+            isWindowFocused = true
+        }
+        .onDisappear {
+            previewState.isWindowVisible = false
+        }
+        .task(id: previewState.filePath) {
+            loadItem(for: previewState.filePath)
+        }
+    }
+
+    private func loadItem(for path: String?) {
+        guard let path else {
+            item = nil
+            return
+        }
+        let descriptor = FetchDescriptor<PrintFileItem>(
+            predicate: #Predicate { $0.filePath == path }
+        )
+        item = (try? modelContext.fetch(descriptor))?.first
+    }
+
+    private func subtitleText(for item: PrintFileItem) -> String {
+        var parts: [String] = [item.fileName]
+        if item.hasDimensions {
+            parts.append(item.formattedDimensions)
+        }
+        if item.triangleCount > 0 {
+            parts.append("\(item.triangleCount.formatted()) triangles")
+        }
+        if item.estimatedVolumeCm3 > 0 {
+            parts.append(
+                String(
+                    format: "%.1f cm³ (~%.1f g / %@)",
+                    item.estimatedVolumeCm3,
+                    item.estimatedPLAWeightGrams,
+                    item.formattedEstimatedFilamentLength
+                )
+            )
+        }
+        return parts.joined(separator: " • ")
     }
 }
 

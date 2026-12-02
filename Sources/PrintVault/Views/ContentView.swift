@@ -41,6 +41,8 @@ struct ContentView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.controlActiveState) private var controlActiveState
 
     @Query(sort: \PrintFileItem.dateModified, order: .reverse)
@@ -57,6 +59,7 @@ struct ContentView: View {
     private let slicerService = SlicerService.shared
     private let vlmService = VLMCategorizerService.shared
     private let thumbnailService = ThumbnailService.shared
+    private let previewWindowState = PreviewWindowState.shared
     @State private var dismissedPersistenceWarning: Bool = false
 
     @State private var sidebarFilter: SidebarFilter? = .all
@@ -91,7 +94,6 @@ struct ContentView: View {
     @State private var categoryNameDraft: String = ""
     @State private var categoryIconDraft: String = "cube.box.fill"
     @State private var categoryColorDraft: Color = .blue
-    @State private var expandedPreviewItem: PrintFileItem?
     @State private var thumbnailGeneration: Int = 0
 
     fileprivate struct SidebarStats: Equatable {
@@ -449,7 +451,6 @@ struct ContentView: View {
             || showClearMetadataConfirmation
             || pendingDeletion != nil
             || deletionErrorMessage != nil
-            || expandedPreviewItem != nil
         let commandState = MainWindowCommandState(
             viewMode: viewMode,
             sortOrder: sortOrder,
@@ -564,6 +565,7 @@ struct ContentView: View {
                         vlmService: vlmService,
                         onOpenSlicerSettings: { openSettings() },
                         onOpenAICategorize: { showAICategorizeSheet = true },
+                        onExpandPreview: { openPreviewWindow(for: activeItem) },
                         containingGroup: activeItemGroup,
                         watchedFolderPaths: watchedFolders.map(\.path),
                         onSelectSiblingPart: { sibling in
@@ -664,8 +666,10 @@ struct ContentView: View {
         .sheet(isPresented: $showCategorySheet) {
             categoryEditorSheet
         }
-        .sheet(item: $expandedPreviewItem) { item in
-            ExpandedPreview3DSheet(item: item, slicerService: slicerService)
+        .onChange(of: activeItem?.filePath) { _, nextPath in
+            if previewWindowState.isWindowVisible, let nextPath {
+                previewWindowState.filePath = nextPath
+            }
         }
         .alert("Clear All Categories, Tags & Notes?", isPresented: $showClearMetadataConfirmation) {
             Button("Clear All & Restore Default Categories", role: .destructive) {
@@ -1023,7 +1027,6 @@ struct ContentView: View {
                 && !showClearMetadataConfirmation
                 && !showCategorySheet
                 && !showAICategorizeSheet
-                && expandedPreviewItem == nil
 
             if displayedItems.isEmpty {
                 emptyBrowserView
@@ -1065,7 +1068,7 @@ struct ContentView: View {
                                         },
                                         onDoubleClick: {
                                             browserFocusController.focus()
-                                            expandedPreviewItem = item
+                                            openPreviewWindow(for: item)
                                         },
                                         onRequestDelete: { targetItem in
                                             requestDeletion(.single(targetItem))
@@ -1711,7 +1714,7 @@ struct ContentView: View {
            let group = projection.groupByID[String(onlyID.dropFirst("group:".count))] {
             openGroup(group)
         } else if let item = itemsByPath[onlyID] {
-            expandedPreviewItem = item
+            openPreviewWindow(for: item)
         }
     }
 
@@ -1815,7 +1818,7 @@ struct ContentView: View {
         }
 
         Button {
-            expandedPreviewItem = item
+            openPreviewWindow(for: item)
         } label: {
             Label("Expand 3D Preview", systemImage: "cube.transparent")
         }
@@ -1947,12 +1950,17 @@ struct ContentView: View {
         return true
     }
 
+    private func openPreviewWindow(for item: PrintFileItem) {
+        previewWindowState.filePath = item.filePath
+        openWindow(id: "preview")
+    }
+
     private func handleSpacePreview(activeItem: PrintFileItem?) -> KeyPress.Result {
         guard let activeItem else { return .ignored }
-        if expandedPreviewItem?.filePath == activeItem.filePath {
-            expandedPreviewItem = nil
+        if previewWindowState.isWindowVisible && previewWindowState.filePath == activeItem.filePath {
+            dismissWindow(id: "preview")
         } else {
-            expandedPreviewItem = activeItem
+            openPreviewWindow(for: activeItem)
         }
         return .handled
     }
@@ -1965,7 +1973,7 @@ struct ContentView: View {
             return .handled
         }
         guard let activeItem else { return .ignored }
-        expandedPreviewItem = activeItem
+        openPreviewWindow(for: activeItem)
         return .handled
     }
 
@@ -1994,8 +2002,7 @@ struct ContentView: View {
               deletionErrorMessage == nil,
               !showClearMetadataConfirmation,
               !showCategorySheet,
-              !showAICategorizeSheet,
-              expandedPreviewItem == nil else {
+              !showAICategorizeSheet else {
             return
         }
         if let textView = NSApp.keyWindow?.firstResponder as? NSTextView, textView.isEditable {
@@ -2033,8 +2040,9 @@ struct ContentView: View {
             if !result.deletedPaths.isEmpty {
                 thumbnailService.invalidateThumbnails(for: result.deletedPaths)
                 vlmService.suggestions.removeAll { result.deletedPaths.contains($0.itemFilePath) }
-                if let expanded = expandedPreviewItem, result.deletedPaths.contains(expanded.filePath) {
-                    expandedPreviewItem = nil
+                if let previewPath = previewWindowState.filePath, result.deletedPaths.contains(previewPath) {
+                    previewWindowState.filePath = nil
+                    dismissWindow(id: "preview")
                 }
                 selectedItemPaths.subtract(result.deletedPaths)
                 if let primary = primarySelectedPath, result.deletedPaths.contains(primary) {
@@ -2485,7 +2493,7 @@ struct ContentView: View {
         commandController.onExpandPreview = {
             let currentScope = openedGroupID.flatMap { projection.groupByID[$0]?.items } ?? projection.displayedItems
             if let active = resolveSelectedItem(in: currentScope) {
-                expandedPreviewItem = active
+                openPreviewWindow(for: active)
             }
         }
         commandController.onOpenAICategorize = {
