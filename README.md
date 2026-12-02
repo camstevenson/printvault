@@ -15,9 +15,11 @@ Built with **Swift 6**, **SwiftUI**, **SwiftData**, **SceneKit**, and **Metal**,
 - **Library Maintenance** — Prune missing files on demand from the **Library Tools (`···`)** menu, and automatically re-analyze mesh metrics on rescan when a file's size or modification date changes.
 
 ### Organization & Categorization
+- **Multi-Part Model Grouping** — Automatically groups related multi-part `.stl` and `.3mf` projects (cohesive project folders, multi-part stems, and paired STL/3MF files) with drill-in navigation (`↩` / double-click to open, `⌘[` to return) and group-level actions (categorize, slice all parts, or move group to Trash).
 - **Custom Categories** — Create, edit, and color-code categories with custom SF Symbols, or drag and drop models directly onto sidebar categories.
 - **AI Visual Auto-Categorization (Local VLM)** — Renders a neutral matte-gray 3D studio view of each model paired with its physical dimensions (`mm`) and geometry metrics, then classifies models locally via **Ollama**, **LM Studio**, or any OpenAI-compatible **MLX-VLM** server (with auto-detection, 1-click Ollama launch & `qwen2.5vl:3b` download, confidence-scored review UI, optional new-category creation, auto-generated tags, and 1-line model summaries)—plus instant keyword-heuristic fallback.
-- **Multi-Select Batch Actions** — `⌘`-click in Grid view (or multi-select in Table view) to categorize, update print status, or send multiple models to a slicer at once.
+- **Multi-Select & Keyboard Navigation** — `⌘`-click to toggle, `⇧`-click for range selection, `⌘A` to select all, and 2D arrow-key (`⇧`+Arrow to extend) navigation across Grid (`⌘1`) and Table (`⌘2`) views, with batch actions to categorize, update print status, send to a slicer, or move to Trash.
+- **Safe Move-to-Trash Deletion** — Delete single models, multi-selections, or entire multi-part groups (`⌘⌫`) with confirmation dialogs that move files safely to the macOS Trash while preserving library records if a Trash operation fails.
 - **Native macOS Finder Tag Sync** — Read existing Finder tags on import and push categories/tags back to macOS Finder metadata.
 - **Download Provenance (`kMDItemWhereFroms`)** — Automatically reads macOS download source metadata during ingestion, persists source URL, designer, and license in SwiftData, and adds a 1-click **Open Source Page** button in the Inspector and context menus.
 - **Print Tracking** — Track print status (*Unprinted*, *In Queue*, *Printed*, *Needs Fix*), star ratings, favorites, slice history, and per-model print notes persisted in SwiftData.
@@ -28,7 +30,7 @@ Built with **Swift 6**, **SwiftUI**, **SwiftData**, **SceneKit**, and **Metal**,
   - **Left-click drag:** Orbit around the model
   - **Right-click drag** *(or middle-click / `⌥` + left-drag)*: Move / pan the model 1:1 with the cursor
   - **Scroll wheel / two-finger scroll / pinch:** Smooth zoom in and out
-- **Viewport Tools** — Switch filament material presets, toggle wireframe mode, toggle the build-plate grid, enable turntable auto-rotation, jump to `Iso` / `Front` / `Top` / `Side` camera presets, or open the **Expanded 3D Preview** (`⇧⌘P`, double-clicking a grid card, or right-clicking a table row).
+- **Viewport Tools & Resizable 3D Preview Window** — Switch filament material presets, toggle wireframe mode, toggle the build-plate grid, enable turntable auto-rotation, jump to `Iso` / `Front` / `Top` / `Side` camera presets, or open the resizable **3D Preview** window (`Space`, `⌘Y`, double-clicking a model card, or right-clicking a table row), which tracks your active selection live like Quick Look.
 - **Geometry & Filament Estimates** — Inspect bounding box dimensions (`mm`), triangle count, per-component mesh volume (`cm³`), estimated PLA weight (`g`, using a surface-area shell + selectable infill model), and estimated **1.75 mm filament length (`m`)**.
 - **Fast Thumbnail Pipeline** — Background Metal offscreen snapshots with off-main-thread ImageIO downsampling, cancellation-aware scrolling, disk caching, and a toggle between embedded `.3mf` previews and uniform 3D studio renders.
 
@@ -45,8 +47,8 @@ Built with **Swift 6**, **SwiftUI**, **SwiftData**, **SceneKit**, and **Metal**,
 
 ## Requirements
 
-- **macOS 15.0** (Sequoia) or later
-- **Swift 6.0** / **Xcode 16+**
+- **macOS 26.0** or later
+- **Swift 6.2** / **Xcode 26+**
 - *(Optional)* [XcodeGen](https://github.com/yonaskolb/XcodeGen) if modifying `project.yml`
 
 ---
@@ -82,10 +84,16 @@ swift test
 
 | Shortcut | Action |
 | :--- | :--- |
-| `⌘↩` | Send selected model(s) to the default slicer |
+| `⌘↩` | Send selected model(s) or group to the default slicer |
+| `Space` / `⌘Y` | Open / close the resizable 3D Preview window |
+| `⌘1` / `⌘2` | Switch between Grid and Table view |
+| `⌥⌘I` | Show or hide the Inspector |
+| `⌘F` | Focus the toolbar search field |
+| `⌘[` | Return to the library from a multi-part group |
 | `⌘R` | Scan watched folders and Spotlight |
-| `⌘I` | Import 3D files or folders |
-| `⇧⌘P` | Expand interactive 3D preview |
+| `⇧⌘I` | Import 3D files or folders |
+| `⌘A` | Select all visible models / groups |
+| `⌘⌫` | Move selected model(s) or group to Trash (with confirmation) |
 | `⌘,` | Open Slicer Integrations & Hooks settings |
 
 ---
@@ -118,22 +126,26 @@ struct PrintLogHook: SlicerHook {
 
 ```text
 PrintVault/
-├── Package.swift                                 # SwiftPM manifest (macOS 15+, Swift 6)
+├── Package.swift                                 # SwiftPM manifest (macOS 26+, Swift 6.2)
 ├── project.yml                                   # XcodeGen project specification
 ├── PrintVault.xcodeproj/                         # Generated Xcode project
 ├── Sources/PrintVault/
 │   ├── App/
-│   │   ├── PrintVaultApp.swift                   # App entry point, menus, Settings scene
+│   │   ├── PrintVaultApp.swift                   # App entry point, scenes, About/Preview windows
+│   │   ├── PrintVaultCommands.swift              # Menu bar commands, focused-scene state, open panels
 │   │   ├── Info.plist                            # Document type declarations (.stl, .3mf)
 │   │   └── PrintVault.entitlements
 │   ├── Models/
 │   │   ├── DownloadProvenance.swift              # Download provenance value type
+│   │   ├── ModelDeletion*.swift                  # Move-to-Trash request, scope, result & failure types
 │   │   └── PrintModels.swift                     # SwiftData models & filament estimators
 │   ├── Services/
 │   │   ├── DownloadProvenanceService.swift       # macOS kMDItemWhereFroms provenance parser
 │   │   ├── FileScannerService.swift              # Watched folders, Spotlight, auto-categorizer
 │   │   ├── FinderTagService.swift                # macOS Finder tag read/write sync
 │   │   ├── MeshLoaderService.swift               # Native binary/ASCII STL & 3MF parsers
+│   │   ├── ModelDeletionService.swift            # Safe Trash deletion & SwiftData cleanup
+│   │   ├── ModelGroupingService.swift            # Multi-part project & stem grouping engine
 │   │   ├── SampleMeshGenerator.swift             # Procedural sample .stl & .3mf generator
 │   │   ├── SingleInstanceGuard.swift             # Single-instance POSIX lock & window focus
 │   │   ├── SlicerService.swift                   # Slicer detection & extensible hook pipeline
@@ -141,15 +153,19 @@ PrintVault/
 │   │   └── VLMCategorizerService.swift           # Local VLM (Ollama/LM Studio/MLX-VLM) categorizer
 │   └── Views/
 │       ├── AICategorizeSheetView.swift           # Batch AI categorization & confidence review UI
-│       ├── ContentView.swift                     # Split-view sidebar, grid/table browser, batch bar
-│       ├── ModelGridCardView.swift               # Lightweight model card with drag & context menu
+│       ├── AboutView.swift                       # About window (overview, shortcuts, diagnostics)
+│       ├── BrowserSelectionSupport.swift         # AppKit responder, range selection & 2D arrow logic
+│       ├── ContentView.swift                     # Split-view sidebar, grid/table browser, toolbar
 │       ├── InspectorPaneView.swift               # Metrics, categorization, tags, slicer actions
 │       ├── InspectorProvenanceFieldsView.swift   # Editable source URL, designer & license fields
 │       ├── InspectorProvenanceSectionView.swift  # Download provenance header, actions & refresh
-│       ├── Preview3DView.swift                   # SceneKit orbit/pan/zoom viewport & expanded sheet
-│       └── SlicerSettingsView.swift              # Slicer profiles, shell/URL hooks & activity log
+│       ├── ModelGridCardView.swift               # Lightweight model card with drag & context menu
+│       ├── ModelGroupCardView.swift              # Multi-part group stack card & context menu
+│       ├── Preview3DView.swift                   # SceneKit orbit/pan/zoom viewport & preview window
+│       ├── SlicerSettingsView.swift              # Slicer profiles, shell/URL hooks & activity log
+│       └── ToolbarSearchField.swift              # Native NSSearchField toolbar integration
 └── Tests/PrintVaultTests/
-    └── PrintVaultTests.swift                     # Swift Testing suite (STL, 3MF, scanner, hooks)
+    └── PrintVaultTests.swift                     # Swift Testing suite (STL, 3MF, grouping, UI logic)
 ```
 
 ---

@@ -7,8 +7,8 @@ Thank you for considering contributing to **PrintVault**! Contributions of all k
 ## Development Setup
 
 ### Requirements
-- **macOS 15.0** (Sequoia) or later
-- **Swift 6.0** / **Xcode 16+**
+- **macOS 26.0** or later
+- **Swift 6.2** / **Xcode 26+**
 - *(Optional)* [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) when adding, removing, or moving Swift source files
 - *(Optional)* [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai) if working on local VLM auto-categorization
 
