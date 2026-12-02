@@ -72,6 +72,16 @@ struct ContentView: View {
     @State private var sidebarFilter: SidebarFilter? = .all
     @State private var selectedItemPaths: Set<String> = []
     @State private var primarySelectedPath: String?
+    @State private var selectionAnchorEntryID: String?
+    @State private var tableSelectedRowIDs: Set<String> = []
+    @State private var tableSortOrder: [KeyPathComparator<BrowserTableRow>] = [
+        KeyPathComparator(\.sortDateModified, order: .reverse)
+    ]
+    @State private var gridContainerSize: CGSize = .zero
+    @State private var gridScrollPosition = ScrollPosition(edge: .top)
+    @State private var gridScrollMetrics = GridScrollMetrics()
+    @State private var isBrowserFocused: Bool = false
+    @State private var browserFocusController = BrowserFocusController()
     @State private var searchText: String = ""
     @State private var sortOrder: BrowserSortOrder = .dateModified
     @State private var viewMode: BrowserViewMode = .grid
@@ -335,8 +345,42 @@ struct ContentView: View {
         return hasher.finalize()
     }
 
+    private var selectionState: BrowserSelectionState {
+        BrowserSelectionState(
+            selectedItemPaths: selectedItemPaths,
+            primarySelectedPath: primarySelectedPath,
+            selectedGroupID: selectedGroupID,
+            anchorEntryID: selectionAnchorEntryID
+        )
+    }
+
+    private func applySelectionState(_ next: BrowserSelectionState) {
+        selectedItemPaths = next.selectedItemPaths
+        primarySelectedPath = next.primarySelectedPath
+        selectedGroupID = next.selectedGroupID
+        selectionAnchorEntryID = next.anchorEntryID
+        syncTableSelectionFromBrowser()
+    }
+
+    private func clearSelection() {
+        applySelectionState(BrowserSelectionState())
+    }
+
+    private func syncTableSelectionFromBrowser() {
+        let expected: Set<String>
+        if openedGroupID == nil, let gid = selectedGroupID {
+            expected = ["group:\(gid)"]
+        } else {
+            expected = selectedItemPaths
+        }
+        if tableSelectedRowIDs != expected {
+            tableSelectedRowIDs = expected
+        }
+    }
+
     private func resolveSelectedItem(in displayedItems: [PrintFileItem]) -> PrintFileItem? {
         if let primarySelectedPath,
+           selectedItemPaths.contains(primarySelectedPath),
            let item = displayedItems.first(where: { $0.filePath == primarySelectedPath }) {
             return item
         }
@@ -344,14 +388,11 @@ struct ContentView: View {
            let item = displayedItems.first(where: { selectedItemPaths.contains($0.filePath) }) {
             return item
         }
-        return displayedItems.first
+        return nil
     }
 
     private func resolveSelectedItems(in displayedItems: [PrintFileItem]) -> [PrintFileItem] {
-        let matched = displayedItems.filter { selectedItemPaths.contains($0.filePath) }
-        if !matched.isEmpty { return matched }
-        if let active = resolveSelectedItem(in: displayedItems) { return [active] }
-        return []
+        displayedItems.filter { selectedItemPaths.contains($0.filePath) }
     }
 
     private func pruneStaleSelection(validItems: [PrintFileItem]) {
@@ -362,6 +403,32 @@ struct ContentView: View {
         }
         if let primary = primarySelectedPath, !validPaths.contains(primary) {
             primarySelectedPath = pruned.first
+        }
+        if selectedItemPaths.isEmpty {
+            selectedGroupID = nil
+            selectionAnchorEntryID = nil
+        }
+        syncTableSelectionFromBrowser()
+    }
+
+    private func makeVisibleBrowserEntries(
+        browserEntries: [BrowserEntry],
+        activeOpenedGroup: ModelGroup?
+    ) -> [VisibleBrowserEntry] {
+        if let opened = activeOpenedGroup {
+            return opened.items.map { .single(filePath: $0.filePath) }
+        }
+        return browserEntries.map { entry in
+            switch entry {
+            case .single(let item):
+                return .single(filePath: item.filePath)
+            case .group(let group):
+                return .group(
+                    id: group.id,
+                    itemPaths: group.items.map(\.filePath),
+                    primaryItemPath: group.primaryItem.filePath
+                )
+            }
         }
     }
 
@@ -483,14 +550,18 @@ struct ContentView: View {
                         containingGroup: activeItemGroup,
                         watchedFolderPaths: watchedFolders.map(\.path),
                         onSelectSiblingPart: { sibling in
-                            selectedGroupID = nil
-                            selectedItemPaths = [sibling.filePath]
-                            primarySelectedPath = sibling.filePath
+                            applySelectionState(
+                                BrowserSelectionState(
+                                    selectedItemPaths: [sibling.filePath],
+                                    primarySelectedPath: sibling.filePath,
+                                    selectedGroupID: nil,
+                                    anchorEntryID: VisibleBrowserEntry.single(filePath: sibling.filePath).id
+                                )
+                            )
                         },
                         onOpenGroup: activeItemGroup.map { group in
                             {
-                                openedGroupID = group.id
-                                selectedGroupID = nil
+                                openGroup(group)
                             }
                         },
                         onRequestDeleteModel: { targetItem in
@@ -521,15 +592,20 @@ struct ContentView: View {
         }
         .onChange(of: sidebarFilter) { _, _ in
             openedGroupID = nil
-            selectedGroupID = nil
-            selectedItemPaths.removeAll()
-            primarySelectedPath = nil
+            clearSelection()
         }
         .onChange(of: groupRelatedModels) { _, isGrouped in
             if !isGrouped {
                 openedGroupID = nil
                 selectedGroupID = nil
             }
+            syncTableSelectionFromBrowser()
+        }
+        .onChange(of: viewMode) { _, _ in
+            syncTableSelectionFromBrowser()
+        }
+        .onChange(of: sortOrder) { _, newSort in
+            syncTableSortOrder(from: newSort)
         }
         .task(id: libraryDigest) {
             projection.updateSidebarStats(
@@ -938,50 +1014,43 @@ struct ContentView: View {
             }
 
             // Main Grid or Table
+            let visibleEntries = makeVisibleBrowserEntries(
+                browserEntries: browserEntries,
+                activeOpenedGroup: activeOpenedGroup
+            )
+            let isBrowserEmphasized = isBrowserFocused && controlActiveState == .key
+            let canHandleGridSelectAll = viewMode == .grid
+                && isBrowserFocused
+                && controlActiveState == .key
+                && !displayedItems.isEmpty
+                && pendingDeletion == nil
+                && deletionErrorMessage == nil
+                && !showClearMetadataConfirmation
+                && !showCategorySheet
+                && !showAICategorizeSheet
+                && expandedPreviewItem == nil
+
             if displayedItems.isEmpty {
                 emptyBrowserView
             } else if viewMode == .grid {
-                ScrollView {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 205, maximum: 260), spacing: 14)],
-                        spacing: 14
-                    ) {
-                        if let opened = activeOpenedGroup {
-                            ForEach(opened.items, id: \.filePath) { item in
-                                let isSelected = selectedItemPaths.contains(item.filePath)
-                                    || (selectedItemPaths.isEmpty && activeItem?.filePath == item.filePath)
-                                ModelGridCardView(
-                                    item: item,
-                                    isSelected: isSelected,
-                                    categories: categories,
-                                    defaultSlicerName: defaultSlicerName,
-                                    slicerProfiles: slicerProfiles,
-                                    thumbnailGeneration: thumbnailGeneration,
-                                    onSendToSlicer: { targetItem, profile in
-                                        Task {
-                                            _ = await slicerService.sendToSlicer(items: [targetItem], using: profile)
-                                        }
-                                    },
-                                    onSelect: { toggleMulti in
-                                        handleSelection(for: item, toggleMulti: toggleMulti)
-                                    },
-                                    onDoubleClick: {
-                                        expandedPreviewItem = item
-                                    },
-                                    onRequestDelete: { targetItem in
-                                        requestDeletion(.single(targetItem))
-                                    }
-                                )
-                            }
-                        } else {
-                            ForEach(browserEntries) { entry in
+                let gridEntries: [BrowserEntry] = activeOpenedGroup.map { opened in
+                    opened.items.map { .single($0) }
+                } ?? browserEntries
+
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 205, maximum: 260), spacing: 14)],
+                            spacing: 14
+                        ) {
+                            ForEach(gridEntries) { entry in
                                 switch entry {
                                 case .single(let item):
                                     let isSelected = selectedItemPaths.contains(item.filePath)
-                                        || (selectedItemPaths.isEmpty && activeItem?.filePath == item.filePath)
                                     ModelGridCardView(
                                         item: item,
                                         isSelected: isSelected,
+                                        isEmphasized: isBrowserEmphasized,
                                         categories: categories,
                                         defaultSlicerName: defaultSlicerName,
                                         slicerProfiles: slicerProfiles,
@@ -991,10 +1060,16 @@ struct ContentView: View {
                                                 _ = await slicerService.sendToSlicer(items: [targetItem], using: profile)
                                             }
                                         },
-                                        onSelect: { toggleMulti in
-                                            handleSelection(for: item, toggleMulti: toggleMulti)
+                                        onSelect: { isCommand, isShift in
+                                            handleEntrySelection(
+                                                entryID: entry.id,
+                                                in: visibleEntries,
+                                                isCommand: isCommand,
+                                                isShift: isShift
+                                            )
                                         },
                                         onDoubleClick: {
+                                            browserFocusController.focus()
                                             expandedPreviewItem = item
                                         },
                                         onRequestDelete: { targetItem in
@@ -1004,10 +1079,10 @@ struct ContentView: View {
                                 case .group(let group):
                                     let isSelected = selectedGroupID == group.id
                                         || group.items.contains(where: { selectedItemPaths.contains($0.filePath) })
-                                        || (selectedItemPaths.isEmpty && group.items.contains(where: { $0.filePath == activeItem?.filePath }))
                                     ModelGroupCardView(
                                         group: group,
                                         isSelected: isSelected,
+                                        isEmphasized: isBrowserEmphasized,
                                         categories: categories,
                                         defaultSlicerName: defaultSlicerName,
                                         slicerProfiles: slicerProfiles,
@@ -1017,14 +1092,16 @@ struct ContentView: View {
                                                 _ = await slicerService.sendToSlicer(items: itemsToSlice, using: profile)
                                             }
                                         },
-                                        onSelect: { toggleMulti in
-                                            handleGroupSelection(for: group, toggleMulti: toggleMulti)
+                                        onSelect: { isCommand, isShift in
+                                            handleEntrySelection(
+                                                entryID: entry.id,
+                                                in: visibleEntries,
+                                                isCommand: isCommand,
+                                                isShift: isShift
+                                            )
                                         },
                                         onOpenGroup: {
-                                            openedGroupID = group.id
-                                            selectedGroupID = nil
-                                            selectedItemPaths = [group.primaryItem.filePath]
-                                            primarySelectedPath = group.primaryItem.filePath
+                                            openGroup(group)
                                         },
                                         onRequestDelete: { targetGroup in
                                             requestDeletion(.group(targetGroup))
@@ -1033,17 +1110,78 @@ struct ContentView: View {
                                 }
                             }
                         }
+                        .padding(14)
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: max(0, gridContainerSize.height),
+                            alignment: .top
+                        )
+                        .background {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    browserFocusController.focus()
+                                    clearSelection()
+                                }
+                        }
                     }
-                    .padding(14)
+                    .scrollPosition($gridScrollPosition)
+                    .onScrollGeometryChange(for: GridScrollMetrics.self) { geo in
+                        let visibleTop = max(0, geo.contentOffset.y + geo.contentInsets.top)
+                        let viewportHeight = max(0, geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom)
+                        return GridScrollMetrics(
+                            visibleTop: visibleTop,
+                            viewportHeight: viewportHeight,
+                            contentHeight: geo.contentSize.height
+                        )
+                    } action: { _, newMetrics in
+                        gridScrollMetrics = newMetrics
+                    }
+                    .background {
+                        BrowserFocusResponderView(
+                            controller: browserFocusController,
+                            canSelectAll: canHandleGridSelectAll,
+                            onFocusChange: { focused in
+                                if isBrowserFocused != focused {
+                                    isBrowserFocused = focused
+                                }
+                            },
+                            onArrowKey: { direction, extendSelection in
+                                handleGridArrowDirection(
+                                    direction,
+                                    extendSelection: extendSelection,
+                                    in: visibleEntries,
+                                    scrollProxy: scrollProxy
+                                )
+                            },
+                            onSpaceKey: {
+                                handleSpacePreview(activeItem: activeItem) == .handled
+                            },
+                            onReturnKey: {
+                                handleReturnKey(activeItem: activeItem) == .handled
+                            },
+                            onEscapeKey: {
+                                handleEscapeKey() == .handled
+                            },
+                            onSelectAll: {
+                                applySelectionState(BrowserSelectionLogic.selectAll(in: visibleEntries))
+                            }
+                        )
+                    }
+                    .onGeometryChange(for: CGSize.self) { proxy in
+                        proxy.size
+                    } action: { newSize in
+                        gridContainerSize = newSize
+                    }
                 }
             } else {
-                if let opened = activeOpenedGroup {
-                    tableBrowserView(displayedItems: opened.items)
-                } else if groupRelatedModels && groupCount > 0 {
-                    groupedTableBrowserView(browserEntries: browserEntries, activeItem: activeItem)
-                } else {
-                    tableBrowserView(displayedItems: displayedItems)
-                }
+                nativeTableBrowserView(
+                    displayedItems: displayedItems,
+                    browserEntries: browserEntries,
+                    activeOpenedGroup: activeOpenedGroup,
+                    groupCount: groupCount,
+                    activeItem: activeItem
+                )
             }
 
             Divider()
@@ -1185,9 +1323,7 @@ struct ContentView: View {
             Spacer()
 
             Button("Clear") {
-                selectedGroupID = nil
-                selectedItemPaths.removeAll()
-                primarySelectedPath = nil
+                clearSelection()
             }
             .controlSize(.small)
         }
@@ -1196,30 +1332,175 @@ struct ContentView: View {
         .background(Color.accentColor.opacity(0.08))
     }
 
-    private var tableHeaderRow: some View {
-        HStack(spacing: 12) {
-            Text("Model Name")
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text("Category")
-                .frame(width: 150, alignment: .leading)
-            Text("Dimensions (mm)")
-                .frame(width: 145, alignment: .leading)
-            Text("Triangles")
-                .frame(width: 80, alignment: .trailing)
-            Text("Size")
-                .frame(width: 75, alignment: .trailing)
-            Text("Slicer")
-                .frame(width: 75, alignment: .center)
+    // MARK: - Native macOS Table View (Flat & Expandable Multi-Part Groups)
+
+    private func nativeTableBrowserView(
+        displayedItems: [PrintFileItem],
+        browserEntries: [BrowserEntry],
+        activeOpenedGroup: ModelGroup?,
+        groupCount: Int,
+        activeItem: PrintFileItem?
+    ) -> some View {
+        let baseRows: [BrowserTableRow]
+        let showDisclosureGroups: Bool
+        if let opened = activeOpenedGroup {
+            baseRows = opened.items.map { .item($0) }
+            showDisclosureGroups = false
+        } else if groupRelatedModels && groupCount > 0 {
+            baseRows = browserEntries.map { entry in
+                switch entry {
+                case .single(let item): .item(item)
+                case .group(let group): .group(group)
+                }
+            }
+            showDisclosureGroups = true
+        } else {
+            baseRows = displayedItems.map { .item($0) }
+            showDisclosureGroups = false
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(Color(nsColor: .controlBackgroundColor))
+
+        let sortedRows = baseRows.sorted(using: tableSortOrder)
+        let itemsByPath = Dictionary(uniqueKeysWithValues: displayedItems.map { ($0.filePath, $0) })
+
+        return Table(of: BrowserTableRow.self, selection: $tableSelectedRowIDs, sortOrder: $tableSortOrder) {
+            TableColumn("Model Name", value: \.sortTitle) { row in
+                tableModelNameCell(for: row)
+            }
+            .width(min: 180, ideal: 250)
+
+            TableColumn("Category", value: \.sortCategoryName) { row in
+                tableCategoryCell(for: row)
+            }
+            .width(min: 110, ideal: 150)
+
+            TableColumn("Dimensions (mm)") { row in
+                switch row {
+                case .item(let item):
+                    Text(item.formattedDimensions)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                case .group(let group):
+                    Text(group.reason.rawValue)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .width(min: 115, ideal: 140)
+
+            TableColumn("Triangles", value: \.sortTriangles) { row in
+                Group {
+                    switch row {
+                    case .item(let item):
+                        Text(item.triangleCount > 0 ? item.triangleCount.formatted() : "—")
+                    case .group:
+                        Text("—")
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 65, ideal: 80)
+
+            TableColumn("Size", value: \.sortFileSize) { row in
+                Group {
+                    switch row {
+                    case .item(let item):
+                        Text(item.formattedFileSize)
+                    case .group(let group):
+                        Text(group.formattedTotalFileSize)
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 60, ideal: 78)
+
+            TableColumn("Modified", value: \.sortDateModified) { row in
+                Text(row.sortDateModified.formatted(date: .abbreviated, time: .omitted))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .width(min: 85, ideal: 105)
+
+            TableColumn("Slicer") { row in
+                switch row {
+                case .item(let item):
+                    Button {
+                        Task {
+                            _ = await slicerService.sendToSlicer(items: [item])
+                        }
+                    } label: {
+                        Label("Slice", systemImage: "paperplane.fill")
+                    }
+                    .controlSize(.small)
+                case .group(let group):
+                    Button {
+                        Task {
+                            _ = await slicerService.sendToSlicer(items: group.items)
+                        }
+                    } label: {
+                        Label("Slice All", systemImage: "paperplane.fill")
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .width(78)
+        } rows: {
+            ForEach(sortedRows) { row in
+                switch row {
+                case .item(let item):
+                    TableRow(row)
+                        .draggable(item.filePath)
+                case .group(let group):
+                    if showDisclosureGroups {
+                        DisclosureTableRow(row) {
+                            ForEach(group.items, id: \.filePath) { part in
+                                TableRow(BrowserTableRow.item(part))
+                                    .draggable(part.filePath)
+                            }
+                        }
+                    } else {
+                        TableRow(row)
+                            .draggable(group.items.map(\.filePath).joined(separator: "\n"))
+                    }
+                }
+            }
+        }
+        .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .contextMenu(forSelectionType: String.self) { selectedIDs in
+            tableSelectionContextMenu(
+                for: selectedIDs,
+                itemsByPath: itemsByPath
+            )
+        } primaryAction: { selectedIDs in
+            handleTablePrimaryAction(
+                selectedIDs: selectedIDs,
+                itemsByPath: itemsByPath
+            )
+        }
+        .onChange(of: tableSelectedRowIDs) { _, newSelection in
+            applyTableSelectionChange(newSelection)
+        }
+        .onChange(of: tableSortOrder) { _, newComparators in
+            syncBrowserSortOrder(from: newComparators)
+        }
+        .onKeyPress(.space, phases: .down) { _ in
+            handleSpacePreview(activeItem: activeItem)
+        }
+        .onKeyPress(.return, phases: .down) { _ in
+            handleReturnKey(activeItem: activeItem)
+        }
+        .onKeyPress(.escape, phases: .down) { _ in
+            handleEscapeKey()
+        }
     }
 
-    private func tableItemRow(for item: PrintFileItem) -> some View {
-        HStack(spacing: 12) {
+    @ViewBuilder
+    private func tableModelNameCell(for row: BrowserTableRow) -> some View {
+        switch row {
+        case .item(let item):
             HStack(spacing: 8) {
                 Text(item.format.badgeText)
                     .font(.system(size: 9, weight: .bold))
@@ -1231,244 +1512,290 @@ struct ContentView: View {
                 Text(item.displayTitle)
                     .fontWeight(.medium)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Group {
-                if let cat = item.category {
-                    Label(cat.name, systemImage: cat.iconName)
-                        .font(.caption)
-                        .foregroundStyle(cat.color)
-                        .lineLimit(1)
-                } else {
-                    Text("Uncategorized")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 150, alignment: .leading)
-
-            Text(item.formattedDimensions)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 145, alignment: .leading)
-
-            Text(item.triangleCount > 0 ? item.triangleCount.formatted() : "—")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 80, alignment: .trailing)
-
-            Text(item.formattedFileSize)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 75, alignment: .trailing)
-
-            Button {
-                Task {
-                    _ = await slicerService.sendToSlicer(items: [item])
-                }
-            } label: {
-                Label("Slice", systemImage: "paperplane.fill")
-            }
-            .controlSize(.small)
-            .frame(width: 75, alignment: .center)
-        }
-        .padding(.vertical, 2)
-        .draggable(item.filePath)
-        .contextMenu {
-            tableRowContextMenu(for: item)
-        }
-    }
-
-    private func tableBrowserView(displayedItems: [PrintFileItem]) -> some View {
-        VStack(spacing: 0) {
-            tableHeaderRow
-            Divider()
-
-            List(displayedItems, id: \.filePath, selection: $selectedItemPaths) { item in
-                tableItemRow(for: item)
-                    .tag(item.filePath)
-            }
-            .listStyle(.inset(alternatesRowBackgrounds: true))
-            .onChange(of: selectedItemPaths) { _, newValue in
-                if newValue.isEmpty {
-                    primarySelectedPath = nil
-                } else if !newValue.contains(primarySelectedPath ?? "") {
-                    primarySelectedPath = newValue.first
-                }
+        case .group(let group):
+            HStack(spacing: 8) {
+                Image(systemName: group.reason == .projectFolder ? "folder.fill" : "square.stack.3d.up.fill")
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                Text(group.title)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(group.items.count) parts")
+                    .font(.system(size: 10, weight: .semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.14))
+                    .foregroundStyle(Color.accentColor)
+                    .clipShape(Capsule())
             }
         }
     }
 
-    private func groupedTableBrowserView(browserEntries: [BrowserEntry], activeItem: PrintFileItem?) -> some View {
-        VStack(spacing: 0) {
-            tableHeaderRow
+    @ViewBuilder
+    private func tableCategoryCell(for row: BrowserTableRow) -> some View {
+        switch row {
+        case .item(let item):
+            if let cat = item.category {
+                Label(cat.name, systemImage: cat.iconName)
+                    .font(.caption)
+                    .foregroundStyle(cat.color)
+                    .lineLimit(1)
+            } else {
+                Text("Uncategorized")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .group(let group):
+            if let cat = group.sharedCategory {
+                Label(cat.name, systemImage: cat.iconName)
+                    .font(.caption)
+                    .foregroundStyle(cat.color)
+                    .lineLimit(1)
+            } else if group.items.contains(where: { $0.category != nil }) {
+                Text("Mixed Categories")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Uncategorized")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tableSelectionContextMenu(
+        for selectedIDs: Set<String>,
+        itemsByPath: [String: PrintFileItem]
+    ) -> some View {
+        if selectedIDs.count == 1, let onlyID = selectedIDs.first {
+            if onlyID.hasPrefix("group:"),
+               let group = projection.groupByID[String(onlyID.dropFirst("group:".count))] {
+                groupContextMenu(for: group)
+            } else if let item = itemsByPath[onlyID] {
+                tableRowContextMenu(for: item)
+            }
+        } else if selectedIDs.count > 1 {
+            let batchItems = resolveItems(forTableRowIDs: selectedIDs, itemsByPath: itemsByPath)
+            if !batchItems.isEmpty {
+                batchSelectionContextMenu(for: batchItems)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func groupContextMenu(for group: ModelGroup) -> some View {
+        Button {
+            openGroup(group)
+        } label: {
+            Label("Open \(group.items.count) Parts", systemImage: "square.stack.3d.up")
+        }
+
+        Button {
+            Task {
+                _ = await slicerService.sendToSlicer(items: group.items)
+            }
+        } label: {
+            Label("Send All \(group.items.count) to \(slicerService.defaultProfile.name)", systemImage: "paperplane.fill")
+        }
+
+        Divider()
+
+        Menu("Assign Category to All \(group.items.count)") {
+            Button("Uncategorized") {
+                for item in group.items { item.category = nil }
+                try? modelContext.save()
+            }
             Divider()
+            ForEach(categories) { category in
+                Button {
+                    for item in group.items { item.category = category }
+                    try? modelContext.save()
+                } label: {
+                    Label(category.name, systemImage: category.iconName)
+                }
+            }
+        }
 
-            List {
-                ForEach(browserEntries) { entry in
-                    switch entry {
-                    case .single(let item):
-                        let isSelected = selectedItemPaths.contains(item.filePath)
-                            || (selectedItemPaths.isEmpty && activeItem?.filePath == item.filePath)
-                        tableItemRow(for: item)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                handleSelection(for: item, toggleMulti: NSEvent.modifierFlags.contains(.command))
-                            }
-                            .listRowBackground(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+        Divider()
 
-                    case .group(let group):
-                        DisclosureGroup {
-                            ForEach(group.items, id: \.filePath) { part in
-                                let isPartSelected = selectedItemPaths.contains(part.filePath)
-                                    || (selectedItemPaths.isEmpty && activeItem?.filePath == part.filePath)
-                                tableItemRow(for: part)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        handleSelection(for: part, toggleMulti: NSEvent.modifierFlags.contains(.command))
-                                    }
-                                    .listRowBackground(isPartSelected ? Color.accentColor.opacity(0.14) : Color.clear)
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: group.reason == .projectFolder ? "folder.fill" : "square.stack.3d.up.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(Color.accentColor)
-                                    Text(group.title)
-                                        .fontWeight(.semibold)
-                                        .lineLimit(1)
-                                    Text("\(group.items.count) parts")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Color.accentColor.opacity(0.14))
-                                        .foregroundStyle(Color.accentColor)
-                                        .clipShape(Capsule())
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+        Button {
+            let folderURL = group.primaryItem.fileURL.deletingLastPathComponent()
+            NSWorkspace.shared.open(folderURL)
+        } label: {
+            Label("Reveal Folder in Finder", systemImage: "folder")
+        }
 
-                                Group {
-                                    if let cat = group.sharedCategory {
-                                        Label(cat.name, systemImage: cat.iconName)
-                                            .font(.caption)
-                                            .foregroundStyle(cat.color)
-                                            .lineLimit(1)
-                                    } else if group.items.contains(where: { $0.category != nil }) {
-                                        Text("Mixed Categories")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    } else {
-                                        Text("Uncategorized")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .frame(width: 150, alignment: .leading)
+        Divider()
 
-                                Text(group.reason.rawValue)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 145, alignment: .leading)
+        Button(role: .destructive) {
+            requestDeletion(.group(group))
+        } label: {
+            Label("Delete Group (^[\(group.items.count) Model](inflect: true))…", systemImage: "trash")
+        }
+    }
 
-                                Text("—")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 80, alignment: .trailing)
+    @ViewBuilder
+    private func batchSelectionContextMenu(for batchItems: [PrintFileItem]) -> some View {
+        Button {
+            Task {
+                _ = await slicerService.sendToSlicer(items: batchItems)
+            }
+        } label: {
+            Label("Send \(batchItems.count) to \(slicerService.defaultProfile.name)", systemImage: "paperplane.fill")
+        }
 
-                                Text(group.formattedTotalFileSize)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 75, alignment: .trailing)
+        Divider()
 
-                                Button {
-                                    Task {
-                                        _ = await slicerService.sendToSlicer(items: group.items)
-                                    }
-                                } label: {
-                                    Label("Slice All", systemImage: "paperplane.fill")
-                                }
-                                .controlSize(.small)
-                                .frame(width: 75, alignment: .center)
-                            }
-                            .padding(.vertical, 2)
-                            .contentShape(Rectangle())
-                            .onTapGesture(count: 2) {
-                                openedGroupID = group.id
-                                selectedGroupID = nil
-                                selectedItemPaths = [group.primaryItem.filePath]
-                                primarySelectedPath = group.primaryItem.filePath
-                            }
-                            .onTapGesture {
-                                handleGroupSelection(for: group, toggleMulti: NSEvent.modifierFlags.contains(.command))
-                            }
-                            .accessibilityAddTraits(.isButton)
-                            .draggable(group.items.map(\.filePath).joined(separator: "\n"))
-                            .contextMenu {
-                                Button {
-                                    openedGroupID = group.id
-                                    selectedGroupID = nil
-                                    selectedItemPaths = [group.primaryItem.filePath]
-                                    primarySelectedPath = group.primaryItem.filePath
-                                } label: {
-                                    Label("Open \(group.items.count) Parts", systemImage: "square.stack.3d.up")
-                                }
+        Menu("Assign Category to \(batchItems.count) Models") {
+            Button("Uncategorized") {
+                for item in batchItems { item.category = nil }
+                try? modelContext.save()
+            }
+            Divider()
+            ForEach(categories) { category in
+                Button {
+                    for item in batchItems { item.category = category }
+                    try? modelContext.save()
+                } label: {
+                    Label(category.name, systemImage: category.iconName)
+                }
+            }
+        }
 
-                                Button {
-                                    Task {
-                                        _ = await slicerService.sendToSlicer(items: group.items)
-                                    }
-                                } label: {
-                                    Label("Send All \(group.items.count) to \(slicerService.defaultProfile.name)", systemImage: "paperplane.fill")
-                                }
+        Menu("Set Print Status for \(batchItems.count) Models") {
+            ForEach(PrintStatus.allCases) { status in
+                Button {
+                    for item in batchItems { item.printStatus = status }
+                    try? modelContext.save()
+                } label: {
+                    Label(status.label, systemImage: status.systemImage)
+                }
+            }
+        }
 
-                                Divider()
+        Divider()
 
-                                Menu("Assign Category to All \(group.items.count)") {
-                                    Button("Uncategorized") {
-                                        for item in group.items { item.category = nil }
-                                        try? modelContext.save()
-                                    }
-                                    Divider()
-                                    ForEach(categories) { category in
-                                        Button {
-                                            for item in group.items { item.category = category }
-                                            try? modelContext.save()
-                                        } label: {
-                                            Label(category.name, systemImage: category.iconName)
-                                        }
-                                    }
-                                }
+        Button(role: .destructive) {
+            requestDeletion(.items(batchItems))
+        } label: {
+            Label("Delete ^[\(batchItems.count) Model](inflect: true)…", systemImage: "trash")
+        }
+    }
 
-                                Divider()
-
-                                Button {
-                                    let folderURL = group.primaryItem.fileURL.deletingLastPathComponent()
-                                    NSWorkspace.shared.open(folderURL)
-                                } label: {
-                                    Label("Reveal Folder in Finder", systemImage: "folder")
-                                }
-
-                                Divider()
-
-                                Button(role: .destructive) {
-                                    requestDeletion(.group(group))
-                                } label: {
-                                    Label("Delete Group (^[\(group.items.count) Model](inflect: true))...", systemImage: "trash")
-                                }
-                            }
-                        }
-                        .listRowBackground(
-                            (selectedGroupID == group.id
-                                || group.items.allSatisfy({ selectedItemPaths.contains($0.filePath) }))
-                                ? Color.accentColor.opacity(0.14)
-                                : Color.clear
-                        )
+    private func resolveItems(
+        forTableRowIDs rowIDs: Set<String>,
+        itemsByPath: [String: PrintFileItem]
+    ) -> [PrintFileItem] {
+        var seen = Set<String>()
+        var resolved: [PrintFileItem] = []
+        for id in rowIDs {
+            if id.hasPrefix("group:") {
+                let gid = String(id.dropFirst("group:".count))
+                if let group = projection.groupByID[gid] {
+                    for part in group.items where seen.insert(part.filePath).inserted {
+                        resolved.append(part)
                     }
                 }
+            } else if let item = itemsByPath[id], seen.insert(item.filePath).inserted {
+                resolved.append(item)
             }
-            .listStyle(.inset(alternatesRowBackgrounds: true))
+        }
+        return resolved
+    }
+
+    private func handleTablePrimaryAction(
+        selectedIDs: Set<String>,
+        itemsByPath: [String: PrintFileItem]
+    ) {
+        guard selectedIDs.count == 1, let onlyID = selectedIDs.first else { return }
+        if onlyID.hasPrefix("group:"),
+           let group = projection.groupByID[String(onlyID.dropFirst("group:".count))] {
+            openGroup(group)
+        } else if let item = itemsByPath[onlyID] {
+            expandedPreviewItem = item
+        }
+    }
+
+    private func applyTableSelectionChange(_ rowIDs: Set<String>) {
+        if rowIDs.isEmpty {
+            selectedGroupID = nil
+            selectedItemPaths.removeAll()
+            primarySelectedPath = nil
+            selectionAnchorEntryID = nil
+            return
+        }
+
+        if rowIDs.count == 1, let onlyID = rowIDs.first, onlyID.hasPrefix("group:") {
+            let gid = String(onlyID.dropFirst("group:".count))
+            if let group = projection.groupByID[gid] {
+                selectedGroupID = group.id
+                selectedItemPaths = [group.primaryItem.filePath]
+                primarySelectedPath = group.primaryItem.filePath
+                selectionAnchorEntryID = group.id
+                return
+            }
+        }
+
+        var expandedPaths = Set<String>()
+        for id in rowIDs {
+            if id.hasPrefix("group:") {
+                let gid = String(id.dropFirst("group:".count))
+                if let group = projection.groupByID[gid] {
+                    expandedPaths.formUnion(group.items.map(\.filePath))
+                }
+            } else {
+                expandedPaths.insert(id)
+            }
+        }
+
+        selectedGroupID = nil
+        selectedItemPaths = expandedPaths
+        if let currentPrimary = primarySelectedPath, expandedPaths.contains(currentPrimary) {
+            // Keep current primary item stable during multi-selection
+        } else {
+            primarySelectedPath = expandedPaths.first
+        }
+        if rowIDs.count == 1, let onlyID = rowIDs.first {
+            selectionAnchorEntryID = onlyID.hasPrefix("group:")
+                ? String(onlyID.dropFirst("group:".count))
+                : VisibleBrowserEntry.single(filePath: onlyID).id
+        }
+    }
+
+    private func syncTableSortOrder(from browserSort: BrowserSortOrder) {
+        let desired: KeyPathComparator<BrowserTableRow>
+        switch browserSort {
+        case .dateModified:
+            desired = KeyPathComparator(\.sortDateModified, order: .reverse)
+        case .name:
+            desired = KeyPathComparator(\.sortTitle, order: .forward)
+        case .fileSize:
+            desired = KeyPathComparator(\.sortFileSize, order: .reverse)
+        case .triangles:
+            desired = KeyPathComparator(\.sortTriangles, order: .reverse)
+        }
+        if tableSortOrder.first != desired {
+            tableSortOrder = [desired]
+        }
+    }
+
+    private func syncBrowserSortOrder(from comparators: [KeyPathComparator<BrowserTableRow>]) {
+        guard let first = comparators.first else { return }
+        switch first.keyPath {
+        case \BrowserTableRow.sortDateModified:
+            if sortOrder != .dateModified { sortOrder = .dateModified }
+        case \BrowserTableRow.sortTitle:
+            if sortOrder != .name { sortOrder = .name }
+        case \BrowserTableRow.sortFileSize:
+            if sortOrder != .fileSize { sortOrder = .fileSize }
+        case \BrowserTableRow.sortTriangles:
+            if sortOrder != .triangles { sortOrder = .triangles }
+        default:
+            break
         }
     }
 
@@ -1558,49 +1885,106 @@ struct ContentView: View {
         }
     }
 
-    private func handleSelection(for item: PrintFileItem, toggleMulti: Bool) {
-        if toggleMulti {
-            if let prevGID = selectedGroupID, let prevGroup = projection.groupByID[prevGID] {
-                selectedItemPaths.formUnion(prevGroup.items.map(\.filePath))
-                selectedGroupID = nil
-            }
-            if selectedItemPaths.contains(item.filePath) {
-                selectedItemPaths.remove(item.filePath)
-                if primarySelectedPath == item.filePath {
-                    primarySelectedPath = selectedItemPaths.first
-                }
-            } else {
-                selectedItemPaths.insert(item.filePath)
-                primarySelectedPath = item.filePath
-            }
-        } else {
-            selectedGroupID = nil
-            selectedItemPaths = [item.filePath]
-            primarySelectedPath = item.filePath
-        }
+    private func openGroup(_ group: ModelGroup) {
+        openedGroupID = group.id
+        applySelectionState(
+            BrowserSelectionState(
+                selectedItemPaths: [group.primaryItem.filePath],
+                primarySelectedPath: group.primaryItem.filePath,
+                selectedGroupID: nil,
+                anchorEntryID: VisibleBrowserEntry.single(filePath: group.primaryItem.filePath).id
+            )
+        )
+        browserFocusController.focus()
     }
 
-    private func handleGroupSelection(for group: ModelGroup, toggleMulti: Bool) {
-        if toggleMulti {
-            if let prevGID = selectedGroupID, let prevGroup = projection.groupByID[prevGID] {
-                selectedItemPaths.formUnion(prevGroup.items.map(\.filePath))
-                selectedGroupID = nil
-            }
-            let groupPaths = Set(group.items.map(\.filePath))
-            if groupPaths.isSubset(of: selectedItemPaths) {
-                selectedItemPaths.subtract(groupPaths)
-                if let primary = primarySelectedPath, groupPaths.contains(primary) {
-                    primarySelectedPath = selectedItemPaths.first
-                }
-            } else {
-                selectedItemPaths.formUnion(groupPaths)
-                primarySelectedPath = group.primaryItem.filePath
-            }
-        } else {
-            selectedGroupID = group.id
-            selectedItemPaths = [group.primaryItem.filePath]
-            primarySelectedPath = group.primaryItem.filePath
+    private func handleEntrySelection(
+        entryID: String,
+        in entries: [VisibleBrowserEntry],
+        isCommand: Bool,
+        isShift: Bool
+    ) {
+        guard let index = entries.firstIndex(where: { $0.id == entryID }) else { return }
+        let next = BrowserSelectionLogic.select(
+            entryIndex: index,
+            in: entries,
+            current: selectionState,
+            isCommand: isCommand,
+            isShift: isShift
+        )
+        applySelectionState(next)
+        browserFocusController.focus()
+    }
+
+    private func handleGridArrowDirection(
+        _ direction: BrowserNavigationDirection,
+        extendSelection: Bool,
+        in entries: [VisibleBrowserEntry],
+        scrollProxy: ScrollViewProxy
+    ) -> Bool {
+        let columns = BrowserSelectionLogic.gridColumnCount(containerWidth: gridContainerSize.width)
+        guard let result = BrowserSelectionLogic.move(
+            direction: direction,
+            in: entries,
+            current: selectionState,
+            columnCount: columns,
+            extendSelection: extendSelection
+        ) else {
+            return false
         }
+
+        applySelectionState(result.state)
+
+        if let targetY = BrowserSelectionLogic.targetScrollY(
+            forIndex: result.targetIndex,
+            totalCount: entries.count,
+            columnCount: columns,
+            metrics: gridScrollMetrics
+        ) {
+            withAnimation(.easeOut(duration: 0.14)) {
+                gridScrollPosition.scrollTo(y: targetY)
+            }
+        } else if gridScrollMetrics.viewportHeight <= 0 {
+            withAnimation(.easeOut(duration: 0.14)) {
+                scrollProxy.scrollTo(result.targetEntryID)
+            }
+        }
+        return true
+    }
+
+    private func handleSpacePreview(activeItem: PrintFileItem?) -> KeyPress.Result {
+        guard let activeItem else { return .ignored }
+        if expandedPreviewItem?.filePath == activeItem.filePath {
+            expandedPreviewItem = nil
+        } else {
+            expandedPreviewItem = activeItem
+        }
+        return .handled
+    }
+
+    private func handleReturnKey(activeItem: PrintFileItem?) -> KeyPress.Result {
+        if openedGroupID == nil,
+           let gid = selectedGroupID,
+           let group = projection.groupByID[gid] {
+            openGroup(group)
+            return .handled
+        }
+        guard let activeItem else { return .ignored }
+        expandedPreviewItem = activeItem
+        return .handled
+    }
+
+    private func handleEscapeKey() -> KeyPress.Result {
+        if !selectedItemPaths.isEmpty || selectedGroupID != nil {
+            clearSelection()
+            return .handled
+        }
+        if openedGroupID != nil {
+            openedGroupID = nil
+            syncTableSelectionFromBrowser()
+            return .handled
+        }
+        return .ignored
     }
 
     private func requestDeletion(_ request: ModelDeletionRequest?) {
@@ -1628,15 +2012,13 @@ struct ContentView: View {
                 requestDeletion(.group(group))
                 return
             }
-            if selectedItemPaths.isEmpty, case .group(let firstGroup) = projection.browserEntries.first {
-                requestDeletion(.group(firstGroup))
-                return
-            }
             let items = resolveSelectedItems(in: projection.displayedItems)
+            guard !items.isEmpty else { return }
             requestDeletion(.items(items))
         } else {
             let currentScope = openedGroupID.flatMap { projection.groupByID[$0]?.items } ?? projection.displayedItems
             let items = resolveSelectedItems(in: currentScope)
+            guard !items.isEmpty else { return }
             requestDeletion(.items(items))
         }
     }
@@ -1673,6 +2055,10 @@ struct ContentView: View {
                    group.items.allSatisfy({ result.deletedPaths.contains($0.filePath) }) {
                     openedGroupID = nil
                 }
+                if selectedItemPaths.isEmpty {
+                    selectionAnchorEntryID = nil
+                }
+                syncTableSelectionFromBrowser()
             }
 
             scanner.statusMessage = result.statusSummary
@@ -1713,8 +2099,14 @@ struct ContentView: View {
                         let urls = SampleMeshGenerator.createSampleModelsOnDisk()
                         _ = await scanner.importURLs(urls, into: modelContext)
                         if let first = projection.displayedItems.first ?? allItems.first {
-                            selectedItemPaths = [first.filePath]
-                            primarySelectedPath = first.filePath
+                            applySelectionState(
+                                BrowserSelectionState(
+                                    selectedItemPaths: [first.filePath],
+                                    primarySelectedPath: first.filePath,
+                                    selectedGroupID: nil,
+                                    anchorEntryID: VisibleBrowserEntry.single(filePath: first.filePath).id
+                                )
+                            )
                         }
                     }
                 } label: {
@@ -1812,8 +2204,14 @@ struct ContentView: View {
                         let urls = SampleMeshGenerator.createSampleModelsOnDisk()
                         _ = await scanner.importURLs(urls, into: modelContext)
                         if primarySelectedPath == nil, let first = allItems.first {
-                            selectedItemPaths = [first.filePath]
-                            primarySelectedPath = first.filePath
+                            applySelectionState(
+                                BrowserSelectionState(
+                                    selectedItemPaths: [first.filePath],
+                                    primarySelectedPath: first.filePath,
+                                    selectedGroupID: nil,
+                                    anchorEntryID: VisibleBrowserEntry.single(filePath: first.filePath).id
+                                )
+                            )
                         }
                     }
                 } label: {
@@ -2030,8 +2428,15 @@ struct ContentView: View {
                 FetchDescriptor<PrintFileItem>(sortBy: [SortDescriptor(\.dateModified, order: .reverse)])
             )) ?? []
             if let first = refreshed.first {
-                selectedItemPaths = [first.filePath]
-                primarySelectedPath = first.filePath
+                applySelectionState(
+                    BrowserSelectionState(
+                        selectedItemPaths: [first.filePath],
+                        primarySelectedPath: first.filePath,
+                        selectedGroupID: nil,
+                        anchorEntryID: VisibleBrowserEntry.single(filePath: first.filePath).id
+                    )
+                )
+                browserFocusController.focus()
             }
         }
     }

@@ -6,12 +6,13 @@ struct ModelGroupCardView: View {
     @Environment(\.modelContext) private var modelContext
     let group: ModelGroup
     let isSelected: Bool
+    let isEmphasized: Bool
     let categories: [PrintCategory]
     let defaultSlicerName: String
     let slicerProfiles: [SlicerProfile]
     let thumbnailGeneration: Int
     let onSendAllToSlicer: ([PrintFileItem], SlicerProfile?) -> Void
-    let onSelect: (_ toggleMultiSelect: Bool) -> Void
+    let onSelect: (_ isCommand: Bool, _ isShift: Bool) -> Void
     let onOpenGroup: () -> Void
     let onRequestDelete: (ModelGroup) -> Void
 
@@ -20,17 +21,19 @@ struct ModelGroupCardView: View {
     init(
         group: ModelGroup,
         isSelected: Bool,
+        isEmphasized: Bool = true,
         categories: [PrintCategory],
         defaultSlicerName: String,
         slicerProfiles: [SlicerProfile],
         thumbnailGeneration: Int = 0,
         onSendAllToSlicer: @escaping ([PrintFileItem], SlicerProfile?) -> Void,
-        onSelect: @escaping (_ toggleMultiSelect: Bool) -> Void,
+        onSelect: @escaping (_ isCommand: Bool, _ isShift: Bool) -> Void,
         onOpenGroup: @escaping () -> Void,
         onRequestDelete: @escaping (ModelGroup) -> Void
     ) {
         self.group = group
         self.isSelected = isSelected
+        self.isEmphasized = isEmphasized
         self.categories = categories
         self.defaultSlicerName = defaultSlicerName
         self.slicerProfiles = slicerProfiles
@@ -180,25 +183,30 @@ struct ModelGroupCardView: View {
                     }
                 }
                 .padding(10)
+                .background(selectionFooterTint)
             }
             .background(Color(nsColor: .controlBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .strokeBorder(
-                        isSelected ? Color.accentColor : Color.primary.opacity(0.20),
+                        selectionBorderColor,
                         lineWidth: isSelected ? 2.5 : 1
                     )
             )
             .padding(.top, 8)
         }
         .contentShape(RoundedRectangle(cornerRadius: 10))
-        .onTapGesture(count: 2) {
-            onOpenGroup()
-        }
         .onTapGesture {
-            let isCmdPressed = NSEvent.modifierFlags.contains(.command)
-            onSelect(isCmdPressed)
+            let flags = NSEvent.modifierFlags
+            let isCmd = flags.contains(.command)
+            let isShift = flags.contains(.shift)
+            let clickCount = NSApp.currentEvent?.clickCount ?? 1
+            if clickCount == 2 && !isCmd && !isShift {
+                onOpenGroup()
+            } else {
+                onSelect(isCmd, isShift)
+            }
         }
         .accessibilityAddTraits(.isButton)
         .draggable(group.items.map(\.filePath).joined(separator: "\n"))
@@ -214,6 +222,18 @@ struct ModelGroupCardView: View {
                 thumbnailImage = loaded
             }
         }
+    }
+
+    private var selectionBorderColor: Color {
+        guard isSelected else { return Color.primary.opacity(0.20) }
+        return isEmphasized ? Color.accentColor : Color.secondary.opacity(0.55)
+    }
+
+    private var selectionFooterTint: Color {
+        guard isSelected else { return .clear }
+        return isEmphasized
+            ? Color.accentColor.opacity(0.06)
+            : Color(nsColor: .unemphasizedSelectedContentBackgroundColor).opacity(0.45)
     }
 
     @ViewBuilder

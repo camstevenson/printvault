@@ -352,6 +352,12 @@ struct ExpandedPreview3DSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 860, minHeight: 620)
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.space) {
+            dismiss()
+            return .handled
+        }
     }
 }
 

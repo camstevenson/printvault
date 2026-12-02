@@ -6,12 +6,13 @@ struct ModelGridCardView: View {
     @Environment(\.modelContext) private var modelContext
     @Bindable var item: PrintFileItem
     let isSelected: Bool
+    let isEmphasized: Bool
     let categories: [PrintCategory]
     let defaultSlicerName: String
     let slicerProfiles: [SlicerProfile]
     let thumbnailGeneration: Int
     let onSendToSlicer: (PrintFileItem, SlicerProfile?) -> Void
-    let onSelect: (_ toggleMultiSelect: Bool) -> Void
+    let onSelect: (_ isCommand: Bool, _ isShift: Bool) -> Void
     var onDoubleClick: (() -> Void)? = nil
     let onRequestDelete: (PrintFileItem) -> Void
 
@@ -20,17 +21,19 @@ struct ModelGridCardView: View {
     init(
         item: PrintFileItem,
         isSelected: Bool,
+        isEmphasized: Bool = true,
         categories: [PrintCategory],
         defaultSlicerName: String,
         slicerProfiles: [SlicerProfile],
         thumbnailGeneration: Int = 0,
         onSendToSlicer: @escaping (PrintFileItem, SlicerProfile?) -> Void,
-        onSelect: @escaping (_ toggleMultiSelect: Bool) -> Void,
+        onSelect: @escaping (_ isCommand: Bool, _ isShift: Bool) -> Void,
         onDoubleClick: (() -> Void)? = nil,
         onRequestDelete: @escaping (PrintFileItem) -> Void
     ) {
         self.item = item
         self.isSelected = isSelected
+        self.isEmphasized = isEmphasized
         self.categories = categories
         self.defaultSlicerName = defaultSlicerName
         self.slicerProfiles = slicerProfiles
@@ -160,24 +163,29 @@ struct ModelGridCardView: View {
                 }
             }
             .padding(10)
+            .background(selectionFooterTint)
         }
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(
-                    isSelected ? Color.accentColor : Color.primary.opacity(0.12),
+                    selectionBorderColor,
                     lineWidth: isSelected ? 2.5 : 1
                 )
         )
         .contentShape(RoundedRectangle(cornerRadius: 10))
-        .onTapGesture(count: 2) {
-            onSelect(false)
-            onDoubleClick?()
-        }
         .onTapGesture {
-            let isCmdPressed = NSEvent.modifierFlags.contains(.command)
-            onSelect(isCmdPressed)
+            let flags = NSEvent.modifierFlags
+            let isCmd = flags.contains(.command)
+            let isShift = flags.contains(.shift)
+            let clickCount = NSApp.currentEvent?.clickCount ?? 1
+            if clickCount == 2 && !isCmd && !isShift {
+                onSelect(false, false)
+                onDoubleClick?()
+            } else {
+                onSelect(isCmd, isShift)
+            }
         }
         .draggable(item.filePath)
         .contextMenu {
@@ -192,6 +200,18 @@ struct ModelGridCardView: View {
                 thumbnailImage = loaded
             }
         }
+    }
+
+    private var selectionBorderColor: Color {
+        guard isSelected else { return Color.primary.opacity(0.12) }
+        return isEmphasized ? Color.accentColor : Color.secondary.opacity(0.55)
+    }
+
+    private var selectionFooterTint: Color {
+        guard isSelected else { return .clear }
+        return isEmphasized
+            ? Color.accentColor.opacity(0.06)
+            : Color(nsColor: .unemphasizedSelectedContentBackgroundColor).opacity(0.45)
     }
 
     @ViewBuilder

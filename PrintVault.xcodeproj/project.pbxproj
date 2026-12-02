@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01D50C4AC30615BD6FBF6E1B /* BrowserSelectionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2586BFA03F150047F77A00EF /* BrowserSelectionSupport.swift */; };
 		0A28236017124FD88841CBBD /* PrintVaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43AEBCF925566A2365170EFC /* PrintVaultTests.swift */; };
 		14B525AF6F16D03D001C0C24 /* FileScannerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C098A4EEB2EC7D5C52BB87BD /* FileScannerService.swift */; };
 		1E3E065F4391ED9CFB3BA5A4 /* SlicerSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92075C3E37C9F5CCC1F7C73 /* SlicerSettingsView.swift */; };
@@ -54,6 +55,7 @@
 		161A254F7AEDE0628610EF08 /* InspectorProvenanceSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorProvenanceSectionView.swift; sourceTree = "<group>"; };
 		1724A5892F8AAF5358EC3C2D /* FinderTagService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderTagService.swift; sourceTree = "<group>"; };
 		1B44B258A71F1F98676063E4 /* InspectorProvenanceFieldsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorProvenanceFieldsView.swift; sourceTree = "<group>"; };
+		2586BFA03F150047F77A00EF /* BrowserSelectionSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSelectionSupport.swift; sourceTree = "<group>"; };
 		2D73C981760C3958376CB092 /* AICategorizeSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AICategorizeSheetView.swift; sourceTree = "<group>"; };
 		43AEBCF925566A2365170EFC /* PrintVaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintVaultTests.swift; sourceTree = "<group>"; };
 		488EBDC15A113548C5DE6536 /* ModelDeletionResult.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDeletionResult.swift; sourceTree = "<group>"; };
@@ -154,6 +156,7 @@
 			children = (
 				924AA59E903A6C1DDC037D6C /* AboutView.swift */,
 				2D73C981760C3958376CB092 /* AICategorizeSheetView.swift */,
+				2586BFA03F150047F77A00EF /* BrowserSelectionSupport.swift */,
 				4AA6BBD9A24062379E7F052A /* ContentView.swift */,
 				62291B42C319108A384C8815 /* InspectorPaneView.swift */,
 				1B44B258A71F1F98676063E4 /* InspectorProvenanceFieldsView.swift */,
@@ -287,6 +290,7 @@
 			files = (
 				FF1C614218EED79C571BE4A5 /* AICategorizeSheetView.swift in Sources */,
 				96F8F74348FBA759CB351F9A /* AboutView.swift in Sources */,
+				01D50C4AC30615BD6FBF6E1B /* BrowserSelectionSupport.swift in Sources */,
 				E687A2510EF7C8B846D55F05 /* ContentView.swift in Sources */,
 				ECB140478156B6294BB39FC6 /* DownloadProvenance.swift in Sources */,
 				EB613A8C936C49FE51D0F662 /* DownloadProvenanceService.swift in Sources */,

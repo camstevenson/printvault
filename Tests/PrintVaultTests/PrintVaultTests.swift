@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Testing
 import SwiftData
 import simd
@@ -1595,5 +1596,133 @@ struct PrintVaultTests {
         // Failed item stays in SwiftData so it is not silently orphaned; succeeded & missing items are deleted
         let remainingPaths = Set(try ctx.fetch(FetchDescriptor<PrintFileItem>()).map(\.filePath))
         #expect(remainingPaths == Set([failFile.path, untouchedFile.path]))
+    }
+
+    // MARK: - Canonical macOS Browser Selection & Spatial Navigation
+
+    @Test("BrowserSelectionLogic supports Shift+Click ranges, Cmd+Click toggles across groups, 2D arrow navigation, and Select All")
+    func browserSelectionAndKeyboardNavigation() {
+        let entries: [VisibleBrowserEntry] = [
+            .single(filePath: "/models/a.stl"),
+            .group(id: "g1", itemPaths: ["/models/g1_a.stl", "/models/g1_b.stl"], primaryItemPath: "/models/g1_a.stl"),
+            .single(filePath: "/models/c.stl"),
+            .single(filePath: "/models/d.stl"),
+            .single(filePath: "/models/e.stl")
+        ]
+
+        // 1. Empty selection has no implicit focused index
+        let empty = BrowserSelectionState()
+        #expect(empty.isEmpty == true)
+        #expect(BrowserSelectionLogic.focusedEntryIndex(in: entries, state: empty) == nil)
+
+        // 2. Plain click selects single entry and sets anchor
+        let s0 = BrowserSelectionLogic.select(entryIndex: 0, in: entries, current: empty, isCommand: false, isShift: false)
+        #expect(s0.selectedItemPaths == ["/models/a.stl"])
+        #expect(s0.primarySelectedPath == "/models/a.stl")
+        #expect(s0.anchorEntryID == "single:/models/a.stl")
+        #expect(s0.selectedGroupID == nil)
+
+        // 3. Shift+Click from index 0 to index 2 expands group members in range while preserving anchor at 0
+        let range = BrowserSelectionLogic.select(entryIndex: 2, in: entries, current: s0, isCommand: false, isShift: true)
+        #expect(range.selectedItemPaths == ["/models/a.stl", "/models/g1_a.stl", "/models/g1_b.stl", "/models/c.stl"])
+        #expect(range.primarySelectedPath == "/models/c.stl")
+        #expect(range.anchorEntryID == "single:/models/a.stl")
+        #expect(range.selectedGroupID == nil)
+
+        // 4. Cmd+Click toggles an item in/out cleanly
+        let toggledIn = BrowserSelectionLogic.select(entryIndex: 4, in: entries, current: s0, isCommand: true, isShift: false)
+        #expect(toggledIn.selectedItemPaths == ["/models/a.stl", "/models/e.stl"])
+        #expect(toggledIn.primarySelectedPath == "/models/e.stl")
+
+        let toggledOut = BrowserSelectionLogic.select(entryIndex: 4, in: entries, current: toggledIn, isCommand: true, isShift: false)
+        #expect(toggledOut.selectedItemPaths == ["/models/a.stl"])
+        #expect(toggledOut.primarySelectedPath == "/models/a.stl")
+
+        // 5. 2D Grid arrow movement with 3 columns (row 0: 0,1,2; row 1: 3,4)
+        let downFrom0 = BrowserSelectionLogic.move(direction: .down, in: entries, current: s0, columnCount: 3, extendSelection: false)
+        #expect(downFrom0?.targetEntryID == "single:/models/d.stl")
+        #expect(downFrom0?.targetIndex == 3)
+        #expect(downFrom0?.state.selectedItemPaths == ["/models/d.stl"])
+
+        // Down from index 2 (col 2, row 0) clamps to last item (index 4) on partial bottom row
+        let s2 = BrowserSelectionLogic.select(entryIndex: 2, in: entries, current: empty, isCommand: false, isShift: false)
+        let downFrom2 = BrowserSelectionLogic.move(direction: .down, in: entries, current: s2, columnCount: 3, extendSelection: false)
+        #expect(downFrom2?.targetEntryID == "single:/models/e.stl")
+
+        // Up from top row stays on top row (Finder Icon View convention)
+        let upFrom2 = BrowserSelectionLogic.move(direction: .up, in: entries, current: s2, columnCount: 3, extendSelection: false)
+        #expect(upFrom2?.targetEntryID == "single:/models/c.stl")
+
+        // Shift+Right extends selection from anchor
+        let shiftRight = BrowserSelectionLogic.move(direction: .right, in: entries, current: s0, columnCount: 3, extendSelection: true)
+        #expect(shiftRight?.targetEntryID == "g1")
+        #expect(shiftRight?.state.selectedItemPaths == ["/models/a.stl", "/models/g1_a.stl", "/models/g1_b.stl"])
+
+        // 6. Select All selects all visible item paths
+        let all = BrowserSelectionLogic.selectAll(in: entries)
+        #expect(all.selectedItemPaths.count == 6)
+        #expect(all.selectedGroupID == nil)
+
+        // 7. Adaptive grid column count matches LazyVGrid(minimum: 205, spacing: 14, padding: 14)
+        #expect(BrowserSelectionLogic.gridColumnCount(containerWidth: 480) == 2)
+        #expect(BrowserSelectionLogic.gridColumnCount(containerWidth: 700) == 3)
+        #expect(BrowserSelectionLogic.gridColumnCount(containerWidth: 920) == 4)
+        #expect(BrowserSelectionLogic.gridColumnCount(containerWidth: 200) == 1)
+
+        // 8. Minimal scroll target calculation keeps visible rows stationary and scrolls off-screen rows into view
+        // 10 rows of 212pt cards + 14pt spacing + 28pt vertical padding = 2274pt content height
+        let metricsAtTop = GridScrollMetrics(visibleTop: 0, viewportHeight: 500, contentHeight: 2274)
+        #expect(BrowserSelectionLogic.targetScrollY(forIndex: 0, totalCount: 30, columnCount: 3, metrics: metricsAtTop) == nil)
+        #expect(BrowserSelectionLogic.targetScrollY(forIndex: 4, totalCount: 30, columnCount: 3, metrics: metricsAtTop) == nil)
+        let scrollDown = BrowserSelectionLogic.targetScrollY(forIndex: 9, totalCount: 30, columnCount: 3, metrics: metricsAtTop)
+        #expect(scrollDown != nil && scrollDown! > 0)
+
+        let metricsScrolledDown = GridScrollMetrics(visibleTop: 800, viewportHeight: 500, contentHeight: 2274)
+        let scrollUp = BrowserSelectionLogic.targetScrollY(forIndex: 0, totalCount: 30, columnCount: 3, metrics: metricsScrolledDown)
+        #expect(scrollUp == 0)
+    }
+
+    @Test("BrowserFocusResponderNSView retains first responder, handles selectAll validation, and resigns cleanly")
+    @MainActor
+    func browserFocusResponderLifecycle() async {
+        let window = NSWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let responder = BrowserFocusResponderNSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let textField = NSTextField(frame: NSRect(x: 10, y: 10, width: 100, height: 24))
+        container.addSubview(responder)
+        container.addSubview(textField)
+        window.contentView = container
+
+        var focusEvents: [Bool] = []
+        var selectAllCount = 0
+        responder.canSelectAll = true
+        responder.onFocusChange = { focusEvents.append($0) }
+        responder.onSelectAll = { selectAllCount += 1 }
+
+        // Hit-testing passes through so mouse clicks reach cards underneath
+        #expect(responder.hitTest(NSPoint(x: 20, y: 20)) == nil)
+
+        // Making first responder succeeds and reports focused = true
+        #expect(window.makeFirstResponder(responder) == true)
+        #expect(window.firstResponder === responder)
+        #expect(focusEvents == [true])
+
+        // Native Edit > Select All routes directly to responder
+        responder.selectAll(nil)
+        #expect(selectAllCount == 1)
+
+        // Focusing another control resigns responder and reports focused = false
+        #expect(window.makeFirstResponder(textField) == true)
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(focusEvents == [true, false])
+
+        window.close()
     }
 }
