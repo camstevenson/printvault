@@ -6,13 +6,17 @@ struct InspectorProvenanceSectionView: View {
     @Bindable var item: PrintFileItem
     let containingGroupTitle: String?
     let watchedFolderPaths: [String]
+    var labelWidth: CGFloat = 92
 
+    @AppStorage("PrintVault.Inspector.ProvenanceExpanded") private var isExpanded: Bool = true
     @State private var sourceURLDraft: String = ""
     @State private var designerDraft: String = ""
     @State private var licenseDraft: String = ""
     @State private var provenanceFeedback: String?
     @State private var isRefreshingFromDisk: Bool = false
     @State private var refreshTask: Task<Void, Never>?
+    @State private var debouncedSaveTask: Task<Void, Never>?
+    @State private var hasPendingSave: Bool = false
 
     var body: some View {
         let validSourceURL = item.resolvedSourceURL
@@ -24,14 +28,101 @@ struct InspectorProvenanceSectionView: View {
             nil
         }
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    if let fallbackSearch {
+                        Button {
+                            openExternalURL(fallbackSearch.url)
+                        } label: {
+                            Label("Find on \(siteName)", systemImage: "magnifyingglass")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Search \(siteName) for \"\(fallbackSearch.query)\"")
+                    } else {
+                        Button {
+                            if let validSourceURL {
+                                openExternalURL(validSourceURL)
+                            }
+                        } label: {
+                            Label(
+                                isBareOrigin ? "Open \(siteName)" : "Open Source Page",
+                                systemImage: "arrow.up.right.square"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(validSourceURL == nil)
+                        .help(validSourceURL?.absoluteString ?? "Add a valid http(s) source URL to open the original model page")
+                    }
+
+                    if let validSourceURL {
+                        if fallbackSearch != nil {
+                            Button("Open \(siteName) Homepage", systemImage: "arrow.up.right.square") {
+                                openExternalURL(validSourceURL)
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Open \(validSourceURL.absoluteString)")
+                        }
+
+                        Button("Copy Source URL", systemImage: "link") {
+                            copySourceURL(validSourceURL)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Copy Source URL")
+                    }
+                }
+
+                if isBareOrigin {
+                    Group {
+                        if let fallbackSearch {
+                            Text("macOS only recorded \(siteName)'s homepage (CDN downloads strip the model path). Find searches for \"\(fallbackSearch.query)\", or paste the exact URL below.")
+                        } else {
+                            Text("macOS only recorded \(siteName)'s homepage (CDN downloads strip the model path). Paste the exact model URL below if desired.")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                if let provenanceFeedback {
+                    HStack(spacing: 5) {
+                        Label(provenanceFeedback, systemImage: "info.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("Dismiss Provenance Notice", systemImage: "xmark", action: dismissFeedback)
+                            .labelStyle(.iconOnly)
+                            .font(.caption)
+                            .buttonStyle(.plain)
+                    }
+                }
+
+                InspectorProvenanceFieldsView(
+                    sourceURLDraft: $sourceURLDraft,
+                    designerDraft: $designerDraft,
+                    licenseDraft: $licenseDraft,
+                    labelWidth: labelWidth,
+                    onCommit: flushPendingSave
+                )
+            }
+            .padding(.top, 8)
+        } label: {
+            HStack(spacing: 6) {
                 Label("Source & Attribution", systemImage: "globe")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if let displaySite = item.sourceHostDisplayName {
                     Text(displaySite)
-                        .font(.caption.weight(.medium))
+                        .font(.caption2.weight(.medium))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.accentColor.opacity(0.12), in: .capsule)
@@ -53,88 +144,6 @@ struct InspectorProvenanceSectionView: View {
                     .help("Re-read macOS download provenance (kMDItemWhereFroms), .3mf metadata, and folder README from disk")
                 }
             }
-
-            HStack(spacing: 6) {
-                if let fallbackSearch {
-                    Button {
-                        openExternalURL(fallbackSearch.url)
-                    } label: {
-                        Label("Find on \(siteName)", systemImage: "magnifyingglass")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Search \(siteName) for \"\(fallbackSearch.query)\"")
-                } else {
-                    Button {
-                        if let validSourceURL {
-                            openExternalURL(validSourceURL)
-                        }
-                    } label: {
-                        Label(
-                            isBareOrigin ? "Open \(siteName)" : "Open Source Page",
-                            systemImage: "arrow.up.right.square"
-                        )
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(validSourceURL == nil)
-                    .help(validSourceURL?.absoluteString ?? "Add a valid http(s) source URL to open the original model page")
-                }
-
-                if let validSourceURL {
-                    if fallbackSearch != nil {
-                        Button("Open \(siteName) Homepage", systemImage: "arrow.up.right.square") {
-                            openExternalURL(validSourceURL)
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help("Open \(validSourceURL.absoluteString)")
-                    }
-
-                    Button("Copy Source URL", systemImage: "link") {
-                        copySourceURL(validSourceURL)
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Copy Source URL")
-                }
-            }
-
-            if isBareOrigin {
-                Group {
-                    if let fallbackSearch {
-                        Text("macOS only recorded \(siteName)'s homepage (CDN downloads strip the model path). Find searches for \"\(fallbackSearch.query)\", or paste the exact URL below.")
-                    } else {
-                        Text("macOS only recorded \(siteName)'s homepage (CDN downloads strip the model path). Paste the exact model URL below if desired.")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            if let provenanceFeedback {
-                HStack(spacing: 5) {
-                    Label(provenanceFeedback, systemImage: "info.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    Spacer()
-                    Button("Dismiss Provenance Notice", systemImage: "xmark", action: dismissFeedback)
-                        .labelStyle(.iconOnly)
-                        .font(.caption)
-                        .buttonStyle(.plain)
-                }
-            }
-
-            InspectorProvenanceFieldsView(
-                sourceURLDraft: $sourceURLDraft,
-                designerDraft: $designerDraft,
-                licenseDraft: $licenseDraft
-            )
         }
         .onAppear(perform: syncDraftsFromItem)
         .onChange(of: item.filePath, handleItemChanged)
@@ -144,7 +153,10 @@ struct InspectorProvenanceSectionView: View {
         .onChange(of: sourceURLDraft, persistSourceURLChange)
         .onChange(of: designerDraft, persistDesignerChange)
         .onChange(of: licenseDraft, persistLicenseChange)
-        .onDisappear(perform: cancelRefresh)
+        .onDisappear {
+            flushPendingSave()
+            cancelRefresh()
+        }
     }
 
     // MARK: - Actions & Persistence
@@ -176,6 +188,7 @@ struct InspectorProvenanceSectionView: View {
     }
 
     private func handleItemChanged() {
+        flushPendingSave()
         cancelRefresh()
         provenanceFeedback = nil
         syncDraftsFromItem()
@@ -229,20 +242,55 @@ struct InspectorProvenanceSectionView: View {
         let normalized = normalizedOptionalText(newValue)
         guard item.sourceURL != normalized else { return }
         item.sourceURL = normalized
-        saveChanges()
+        scheduleDebouncedSave()
     }
 
     private func persistDesignerChange(_: String, _ newValue: String) {
         let normalized = normalizedOptionalText(newValue)
         guard item.designer != normalized else { return }
         item.designer = normalized
-        saveChanges()
+        scheduleDebouncedSave()
     }
 
     private func persistLicenseChange(_: String, _ newValue: String) {
         let normalized = normalizedOptionalText(newValue)
         guard item.license != normalized else { return }
         item.license = normalized
+        scheduleDebouncedSave()
+    }
+
+    private func scheduleDebouncedSave() {
+        hasPendingSave = true
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            flushPendingSave()
+        }
+    }
+
+    private func flushPendingSave() {
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
+
+        let normalizedURL = normalizedOptionalText(sourceURLDraft)
+        let normalizedDesigner = normalizedOptionalText(designerDraft)
+        let normalizedLicense = normalizedOptionalText(licenseDraft)
+        if item.sourceURL != normalizedURL {
+            item.sourceURL = normalizedURL
+            hasPendingSave = true
+        }
+        if item.designer != normalizedDesigner {
+            item.designer = normalizedDesigner
+            hasPendingSave = true
+        }
+        if item.license != normalizedLicense {
+            item.license = normalizedLicense
+            hasPendingSave = true
+        }
+
+        guard hasPendingSave else { return }
+        hasPendingSave = false
         saveChanges()
     }
 

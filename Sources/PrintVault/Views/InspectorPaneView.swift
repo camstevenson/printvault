@@ -17,13 +17,24 @@ struct InspectorPaneView: View {
     var onRequestDeleteModel: ((PrintFileItem) -> Void)? = nil
     var onRequestDeleteGroup: ((ModelGroup) -> Void)? = nil
 
+    private static let inspectorLabelWidth: CGFloat = 92
+
     @AppStorage("PrintVault.EstimatedInfillPercent") private var estimatedInfillPercent: Double = 20.0
+    @AppStorage("PrintVault.Inspector.CategoryExpanded") private var isCategoryExpanded: Bool = true
+    @AppStorage("PrintVault.Inspector.TagsExpanded") private var isTagsExpanded: Bool = true
+    @AppStorage("PrintVault.Inspector.MetricsExpanded") private var isMetricsExpanded: Bool = true
+    @AppStorage("PrintVault.Inspector.NotesExpanded") private var isNotesExpanded: Bool = true
+
     @State private var newTagText: String = ""
+    @State private var hoveredRating: Int?
     @State private var slicerFeedbackBanner: LocalizedStringResource?
     @State private var showExpandedPreview: Bool = false
     @State private var classifyingItemPath: String?
     @State private var aiClassificationTask: Task<Void, Never>?
     @State private var aiFeedbackText: String?
+    @State private var notesSaveTask: Task<Void, Never>?
+    @State private var hasPendingNotesSave: Bool = false
+    @FocusState private var isNotesFocused: Bool
 
     private var isClassifyingCurrentItem: Bool {
         classifyingItemPath == item.filePath
@@ -63,16 +74,17 @@ struct InspectorPaneView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                     // Title & Quick Actions
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(item.displayTitle)
                                 .font(.headline)
                                 .textSelection(.enabled)
                             Text(item.fileName)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         Button {
                             item.isFavorite.toggle()
                             try? modelContext.save()
@@ -82,24 +94,36 @@ struct InspectorPaneView: View {
                                 .font(.title3)
                         }
                         .buttonStyle(.plain)
-                        .help("Toggle Favorite")
+                        .accessibilityLabel(item.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                        .help(item.isFavorite ? "Remove from Favorites" : "Add to Favorites")
                     }
 
-                    // Star Rating
-                    HStack(spacing: 4) {
-                        Text("Rating")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        ForEach(1...5, id: \.self) { star in
-                            Button {
-                                item.rating = (item.rating == star) ? 0 : star
-                                try? modelContext.save()
-                            } label: {
-                                Image(systemName: star <= item.rating ? "star.fill" : "star")
-                                    .foregroundStyle(star <= item.rating ? .yellow : .secondary.opacity(0.5))
+                    // Star Rating (aligned on shared inspector label rail)
+                    inspectorRow(label: "Rating") {
+                        HStack(spacing: 3) {
+                            let displayedRating = hoveredRating ?? item.rating
+                            ForEach(1...5, id: \.self) { star in
+                                Button {
+                                    item.rating = (item.rating == star) ? 0 : star
+                                    try? modelContext.save()
+                                } label: {
+                                    Image(systemName: star <= displayedRating ? "star.fill" : "star")
+                                        .font(.caption)
+                                        .foregroundStyle(star <= displayedRating ? .yellow : .secondary.opacity(0.45))
+                                        .frame(width: 16, height: 16)
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { hovering in
+                                    if hovering {
+                                        hoveredRating = star
+                                    } else if hoveredRating == star {
+                                        hoveredRating = nil
+                                    }
+                                }
+                                .accessibilityLabel(star == 1 ? "Rate 1 star" : "Rate \(star) stars")
+                                .accessibilityAddTraits(star <= item.rating ? .isSelected : [])
                             }
-                            .buttonStyle(.plain)
+                            Spacer(minLength: 0)
                         }
                     }
 
@@ -111,7 +135,57 @@ struct InspectorPaneView: View {
                     Divider()
 
                     // Categorization & Print Status
-                    VStack(alignment: .leading, spacing: 10) {
+                    DisclosureGroup(isExpanded: $isCategoryExpanded) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let aiFeedbackText {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "sparkles")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(aiFeedbackText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                    Spacer()
+                                    Button("Dismiss AI Feedback", systemImage: "xmark") {
+                                        self.aiFeedbackText = nil
+                                    }
+                                    .labelStyle(.iconOnly)
+                                    .font(.caption2)
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(6)
+                                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                            }
+
+                            inspectorRow(label: "Category") {
+                                Picker("Category", selection: $item.category) {
+                                    Text("Uncategorized").tag(Optional<PrintCategory>.none)
+                                    Divider()
+                                    ForEach(categories) { category in
+                                        Label(category.name, systemImage: category.iconName)
+                                            .tag(Optional(category))
+                                    }
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+
+                            inspectorRow(label: "Print Status") {
+                                Picker("Print Status", selection: $item.printStatus) {
+                                    ForEach(PrintStatus.allCases) { status in
+                                        Label(status.label, systemImage: status.systemImage)
+                                            .tag(status)
+                                    }
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.top, 8)
+                    } label: {
                         HStack {
                             Label("Category & Status", systemImage: "folder.badge.gearshape")
                                 .font(.subheadline.weight(.semibold))
@@ -120,7 +194,7 @@ struct InspectorPaneView: View {
                                 HStack(spacing: 5) {
                                     ProgressView()
                                         .controlSize(.mini)
-                                    Text("Analyzing...")
+                                    Text("Analyzing…")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -134,51 +208,52 @@ struct InspectorPaneView: View {
                                 .help("Classify this 3D model visually using your local Vision-Language Model")
                             }
                         }
-
-                        if let aiFeedbackText {
-                            HStack(spacing: 5) {
-                                Image(systemName: "sparkles")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.accentColor)
-                                Text(aiFeedbackText)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                Spacer()
-                                Button {
-                                    self.aiFeedbackText = nil
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.caption2)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(6)
-                            .background(Color.accentColor.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                        }
-
-                        Picker("Category", selection: $item.category) {
-                            Text("Uncategorized").tag(Optional<PrintCategory>.none)
-                            Divider()
-                            ForEach(categories) { category in
-                                Label(category.name, systemImage: category.iconName)
-                                    .tag(Optional(category))
-                            }
-                        }
-
-                        Picker("Print Status", selection: $item.printStatus) {
-                            ForEach(PrintStatus.allCases) { status in
-                                Label(status.label, systemImage: status.systemImage)
-                                    .tag(status)
-                            }
-                        }
                     }
 
                     Divider()
 
                     // Tags & macOS Finder Tag Sync
-                    VStack(alignment: .leading, spacing: 8) {
+                    DisclosureGroup(isExpanded: $isTagsExpanded) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !item.tags.isEmpty {
+                                FlowTagLayout(spacing: 6) {
+                                    ForEach(item.tags, id: \.self) { tag in
+                                        HStack(spacing: 4) {
+                                            Text(tag)
+                                                .font(.caption)
+                                            Button {
+                                                item.tags.removeAll { $0 == tag }
+                                                try? modelContext.save()
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .font(.caption2)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel("Remove tag \(tag)")
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                            }
+
+                            HStack(spacing: 6) {
+                                TextField("Add tag (e.g. PLA, Gridfinity, VaseMode)…", text: $newTagText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .controlSize(.small)
+                                    .onSubmit {
+                                        addTag()
+                                    }
+                                Button("Add") {
+                                    addTag()
+                                }
+                                .controlSize(.small)
+                                .disabled(newTagText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        .padding(.top, 8)
+                    } label: {
                         HStack {
                             Label("Tags", systemImage: "tag.fill")
                                 .font(.subheadline.weight(.semibold))
@@ -194,43 +269,6 @@ struct InspectorPaneView: View {
                             .controlSize(.mini)
                             .help("Write category and tags to native macOS Finder tags")
                         }
-
-                        if !item.tags.isEmpty {
-                            FlowTagLayout(spacing: 6) {
-                                ForEach(item.tags, id: \.self) { tag in
-                                    HStack(spacing: 4) {
-                                        Text(tag)
-                                            .font(.caption)
-                                        Button {
-                                            item.tags.removeAll { $0 == tag }
-                                            try? modelContext.save()
-                                        } label: {
-                                            Image(systemName: "xmark.circle.fill")
-                                                .font(.caption2)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Color.accentColor.opacity(0.14))
-                                    .clipShape(Capsule())
-                                }
-                            }
-                        }
-
-                        HStack(spacing: 6) {
-                            TextField("Add tag (e.g. PLA, Gridfinity, VaseMode)...", text: $newTagText)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.caption)
-                                .onSubmit {
-                                    addTag()
-                                }
-                            Button("Add") {
-                                addTag()
-                            }
-                            .controlSize(.small)
-                            .disabled(newTagText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
                     }
 
                     Divider()
@@ -239,13 +277,72 @@ struct InspectorPaneView: View {
                     InspectorProvenanceSectionView(
                         item: item,
                         containingGroupTitle: containingGroup?.title,
-                        watchedFolderPaths: watchedFolderPaths
+                        watchedFolderPaths: watchedFolderPaths,
+                        labelWidth: Self.inspectorLabelWidth
                     )
 
                     Divider()
 
                     // 3D Geometry & Filament Estimates
-                    VStack(alignment: .leading, spacing: 8) {
+                    DisclosureGroup(isExpanded: $isMetricsExpanded) {
+                        let effectiveFillPct = Int((item.estimatedEffectiveFillFraction(infillPercent: estimatedInfillPercent) * 100.0).rounded())
+                        let weightGrams = item.estimatedPLAWeightGrams(infillPercent: estimatedInfillPercent)
+                        let filamentLengthText = item.formattedEstimatedFilamentLength(infillPercent: estimatedInfillPercent)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            inspectorMetricRow(
+                                label: "Dimensions",
+                                value: item.formattedDimensions,
+                                isMonospaced: true,
+                                isEmphasized: true
+                            )
+                            inspectorMetricRow(
+                                label: "Triangles",
+                                value: item.triangleCount > 0 ? item.triangleCount.formatted() : "—",
+                                isMonospaced: true
+                            )
+                            if item.embeddedSubModelCount > 1 {
+                                inspectorMetricRow(
+                                    label: "Sub-Models",
+                                    value: "\(item.embeddedSubModelCount) meshes",
+                                    isMonospaced: true
+                                )
+                            }
+                            inspectorMetricRow(
+                                label: "Mesh Volume",
+                                value: item.estimatedVolumeCm3 > 0 ? String(format: "%.2f cm³", item.estimatedVolumeCm3) : "—",
+                                isMonospaced: true
+                            )
+                            inspectorMetricRow(
+                                label: effectiveFillPct > 0 ? "Est. PLA (~\(effectiveFillPct)%)" : "Est. PLA",
+                                value: weightGrams > 0 ? String(format: "~%.1f g", weightGrams) : "—",
+                                isMonospaced: true
+                            )
+                            .help("Shell + infill geometry estimate (1.0 mm walls, \(Int(estimatedInfillPercent))% infill, 1.24 g/cm³ PLA). Excludes slicer supports, brims, and rafts.")
+                            inspectorMetricRow(
+                                label: "Est. Filament",
+                                value: filamentLengthText,
+                                isMonospaced: true
+                            )
+                            .help("Estimated 1.75 mm filament length before slicer supports, brims, or purge lines.")
+                            inspectorMetricRow(
+                                label: "File Size",
+                                value: item.formattedFileSize,
+                                isMonospaced: true
+                            )
+                            inspectorMetricRow(
+                                label: "Indexed Via",
+                                value: item.discoverySourceRaw
+                            )
+                            if let lastSliced = item.lastSentToSlicerDate {
+                                inspectorMetricRow(
+                                    label: "Last Sliced",
+                                    value: "\(item.lastUsedSlicerName ?? "Slicer") • \(lastSliced.formatted(date: .abbreviated, time: .shortened))"
+                                )
+                            }
+                        }
+                        .padding(.top, 8)
+                    } label: {
                         HStack {
                             Label("3D Geometry & Print Metrics", systemImage: "cube.transparent")
                                 .font(.subheadline.weight(.semibold))
@@ -263,90 +360,12 @@ struct InspectorPaneView: View {
                             .fixedSize()
                             .help("Interior infill % used with 1.0 mm outer walls for filament estimates (excludes slicer supports & brims)")
                         }
-
-                        let effectiveFillPct = Int((item.estimatedEffectiveFillFraction(infillPercent: estimatedInfillPercent) * 100.0).rounded())
-                        let weightGrams = item.estimatedPLAWeightGrams(infillPercent: estimatedInfillPercent)
-                        let filamentLengthText = item.formattedEstimatedFilamentLength(infillPercent: estimatedInfillPercent)
-
-                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                            GridRow {
-                                Text("Dimensions")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(item.formattedDimensions)
-                                    .font(.caption.monospacedDigit().weight(.medium))
-                            }
-                            GridRow {
-                                Text("Triangles")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(item.triangleCount > 0 ? item.triangleCount.formatted() : "—")
-                                    .font(.caption.monospacedDigit())
-                            }
-                            if item.embeddedSubModelCount > 1 {
-                                GridRow {
-                                    Text("Sub-Models")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text("\(item.embeddedSubModelCount) meshes")
-                                        .font(.caption.monospacedDigit())
-                                }
-                            }
-                            GridRow {
-                                Text("Mesh Volume")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(item.estimatedVolumeCm3 > 0 ? String(format: "%.2f cm³", item.estimatedVolumeCm3) : "—")
-                                    .font(.caption.monospacedDigit())
-                            }
-                            GridRow {
-                                Text(effectiveFillPct > 0 ? "Est. PLA (~\(effectiveFillPct)% fill)" : "Est. PLA")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(weightGrams > 0 ? String(format: "~%.1f g", weightGrams) : "—")
-                                    .font(.caption.monospacedDigit())
-                            }
-                            .help("Shell + infill geometry estimate (1.0 mm walls, \(Int(estimatedInfillPercent))% infill, 1.24 g/cm³ PLA). Excludes slicer supports, brims, and rafts.")
-                            GridRow {
-                                Text("Est. Filament (1.75mm)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(filamentLengthText)
-                                    .font(.caption.monospacedDigit())
-                            }
-                            .help("Estimated 1.75 mm filament length before slicer supports, brims, or purge lines.")
-                            GridRow {
-                                Text("File Size")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(item.formattedFileSize)
-                                    .font(.caption)
-                            }
-                            GridRow {
-                                Text("Indexed Via")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(item.discoverySourceRaw)
-                                    .font(.caption)
-                            }
-                            if let lastSliced = item.lastSentToSlicerDate {
-                                GridRow {
-                                    Text("Last Sliced")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text("\(item.lastUsedSlicerName ?? "Slicer") • \(lastSliced.formatted(date: .abbreviated, time: .shortened))")
-                                        .font(.caption)
-                                }
-                            }
-                        }
                     }
 
                     Divider()
 
                     // Print Notes
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("Print Notes & Slicer Settings", systemImage: "note.text")
-                            .font(.subheadline.weight(.semibold))
+                    DisclosureGroup(isExpanded: $isNotesExpanded) {
                         TextEditor(text: $item.notes)
                             .font(.caption)
                             .frame(minHeight: 72)
@@ -357,6 +376,11 @@ struct InspectorPaneView: View {
                                 RoundedRectangle(cornerRadius: 6)
                                     .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                             )
+                            .focused($isNotesFocused)
+                            .padding(.top, 8)
+                    } label: {
+                        Label("Print Notes & Slicer Settings", systemImage: "note.text")
+                            .font(.subheadline.weight(.semibold))
                     }
 
                     // File Path & Reveal in Finder
@@ -393,7 +417,7 @@ struct InspectorPaneView: View {
                                         .labelStyle(.iconOnly)
                                 }
                                 .controlSize(.small)
-                                .help("Delete “\(item.displayTitle)”...")
+                                .help("Delete “\(item.displayTitle)”…")
                             }
                         }
                     }
@@ -405,15 +429,87 @@ struct InspectorPaneView: View {
             ExpandedPreview3DSheet(item: item, slicerService: slicerService)
         }
         .onChange(of: item.filePath) {
+            flushPendingNotesSave()
             aiFeedbackText = nil
             slicerFeedbackBanner = nil
             newTagText = ""
+            hoveredRating = nil
+        }
+        .onChange(of: item.category?.id) {
+            try? modelContext.save()
+        }
+        .onChange(of: item.printStatusRaw) {
+            try? modelContext.save()
+        }
+        .onChange(of: item.notes) {
+            scheduleDebouncedNotesSave()
+        }
+        .onChange(of: isNotesFocused) { wasFocused, isNowFocused in
+            if wasFocused && !isNowFocused {
+                flushPendingNotesSave()
+            }
         }
         .onDisappear {
+            flushPendingNotesSave()
             aiClassificationTask?.cancel()
             aiClassificationTask = nil
             classifyingItemPath = nil
         }
+    }
+
+    // MARK: - Unified Inspector Form Row Helpers
+
+    private func inspectorRow<Content: View>(
+        label: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: Self.inspectorLabelWidth, alignment: .trailing)
+
+            content()
+        }
+    }
+
+    private func inspectorMetricRow(
+        label: String,
+        value: String,
+        isMonospaced: Bool = false,
+        isEmphasized: Bool = false
+    ) -> some View {
+        inspectorRow(label: label) {
+            Text(value)
+                .font(
+                    isMonospaced
+                        ? .caption.monospacedDigit().weight(isEmphasized ? .medium : .regular)
+                        : .caption.weight(isEmphasized ? .medium : .regular)
+                )
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func scheduleDebouncedNotesSave() {
+        hasPendingNotesSave = true
+        notesSaveTask?.cancel()
+        notesSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            flushPendingNotesSave()
+        }
+    }
+
+    private func flushPendingNotesSave() {
+        notesSaveTask?.cancel()
+        notesSaveTask = nil
+        guard hasPendingNotesSave else { return }
+        hasPendingNotesSave = false
+        try? modelContext.save()
     }
 
     // MARK: - Multi-Part Group Switcher
@@ -505,59 +601,41 @@ struct InspectorPaneView: View {
 
     private var slicerActionBar: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Button {
-                    Task {
-                        let ok = await slicerService.sendToSlicer(items: [item], using: slicerService.defaultProfile)
-                        slicerFeedbackBanner = slicerService.lastStatusBanner
-                        if !ok {
-                            // Keep banner visible
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "paperplane.fill")
-                        Text("Send to \(slicerService.defaultProfile.name)")
-                            .fontWeight(.semibold)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-
-                Menu {
-                    Section("Send to Specific Slicer") {
-                        ForEach(slicerService.profiles) { profile in
-                            Button {
-                                Task {
-                                    _ = await slicerService.sendToSlicer(items: [item], using: profile)
-                                    slicerFeedbackBanner = slicerService.lastStatusBanner
-                                }
-                            } label: {
-                                Label(
-                                    slicerService.isInstalled(profile) ? profile.name : "\(profile.name) (Configure Path)",
-                                    systemImage: profile.iconSystemName
-                                )
+            Menu {
+                Section("Send to Specific Slicer") {
+                    ForEach(slicerService.profiles) { profile in
+                        Button {
+                            Task {
+                                _ = await slicerService.sendToSlicer(items: [item], using: profile)
+                                slicerFeedbackBanner = slicerService.lastStatusBanner
                             }
+                        } label: {
+                            Label(
+                                slicerService.isInstalled(profile) ? profile.name : "\(profile.name) (Configure Path)",
+                                systemImage: profile.iconSystemName
+                            )
                         }
                     }
-                    Divider()
-                    Button {
-                        onOpenSlicerSettings()
-                    } label: {
-                        Label("Configure Slicers & CLI Hooks...", systemImage: "slider.horizontal.3")
-                    }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .frame(width: 18, height: 18)
                 }
-                .menuStyle(.borderedButton)
-                .menuIndicator(.hidden)
-                .controlSize(.large)
-                .fixedSize()
-                .help("Choose Slicer or Configure Hooks")
+                Divider()
+                Button {
+                    onOpenSlicerSettings()
+                } label: {
+                    Label("Configure Slicers & CLI Hooks…", systemImage: "slider.horizontal.3")
+                }
+            } label: {
+                Label("Send to \(slicerService.defaultProfile.name)", systemImage: "paperplane.fill")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+            } primaryAction: {
+                Task {
+                    _ = await slicerService.sendToSlicer(items: [item], using: slicerService.defaultProfile)
+                    slicerFeedbackBanner = slicerService.lastStatusBanner
+                }
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .help("Send to \(slicerService.defaultProfile.name) (click arrow for other slicers)")
 
             if let banner = slicerFeedbackBanner {
                 HStack(spacing: 4) {
@@ -567,12 +645,11 @@ struct InspectorPaneView: View {
                         .font(.caption2)
                         .lineLimit(2)
                     Spacer()
-                    Button {
+                    Button("Dismiss Slicer Notice", systemImage: "xmark") {
                         slicerFeedbackBanner = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
                     }
+                    .labelStyle(.iconOnly)
+                    .font(.caption2)
                     .buttonStyle(.plain)
                 }
                 .foregroundStyle(.secondary)

@@ -142,8 +142,12 @@ struct Preview3DView: View {
                             .foregroundStyle(.white.opacity(0.92))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Capsule())
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+                            )
+                            .environment(\.colorScheme, .dark)
                     }
 
                     Spacer()
@@ -165,18 +169,25 @@ struct Preview3DView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "camera.viewfinder")
                             Text(cameraPreset.rawValue)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.75))
                         }
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.55))
-                        .clipShape(Capsule())
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+                        )
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .environment(\.colorScheme, .dark)
                     .fixedSize()
+                    .accessibilityLabel("Camera Angle: \(cameraPreset.rawValue)")
                     .help("Camera Angle Preset")
 
                     if let onExpand {
@@ -184,38 +195,46 @@ struct Preview3DView: View {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(6)
-                                .background(Color.black.opacity(0.55))
-                                .clipShape(Circle())
+                                .frame(width: 24, height: 24)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+                                )
                         }
                         .buttonStyle(.plain)
-                        .help("Expand Interactive 3D Preview")
+                        .environment(\.colorScheme, .dark)
+                        .accessibilityLabel("Expand 3D Preview")
+                        .help("Expand Interactive 3D Preview (Space)")
                     }
                 }
                 .padding(10)
                 Spacer()
             }
 
-            // Bottom floating viewport toolbar
-            HStack(spacing: 10) {
+            // Bottom floating viewport HUD
+            HStack(spacing: 8) {
                 // Filament color swatches
                 HStack(spacing: 5) {
                     ForEach(FilamentMaterialPreset.presets) { preset in
+                        let isSelected = selectedMaterial.id == preset.id
                         Button {
                             selectedMaterial = preset
                         } label: {
                             Circle()
                                 .fill(preset.swatchColor)
-                                .frame(width: 15, height: 15)
+                                .frame(width: 14, height: 14)
                                 .overlay(
                                     Circle()
                                         .strokeBorder(
-                                            selectedMaterial.id == preset.id ? Color.white : Color.clear,
-                                            lineWidth: 2
+                                            isSelected ? Color.white : Color.white.opacity(0.25),
+                                            lineWidth: isSelected ? 2 : 0.75
                                         )
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Filament Color: \(preset.name)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .help(preset.name)
                     }
                 }
@@ -223,41 +242,49 @@ struct Preview3DView: View {
                 Divider()
                     .frame(height: 14)
 
-                Toggle(isOn: $showWireframe) {
-                    Image(systemName: "network")
-                }
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .help("Toggle Wireframe Mesh")
+                HStack(spacing: 4) {
+                    ViewportHUDIconButton(
+                        title: "Toggle Wireframe Mesh",
+                        systemImage: "network",
+                        isActive: showWireframe
+                    ) {
+                        showWireframe.toggle()
+                    }
 
-                Toggle(isOn: $showBuildPlate) {
-                    Image(systemName: "squareshape.split.3x3")
-                }
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .help("Toggle Slicer Build Plate Grid")
+                    ViewportHUDIconButton(
+                        title: "Toggle Slicer Build Plate Grid",
+                        systemImage: "squareshape.split.3x3",
+                        isActive: showBuildPlate
+                    ) {
+                        showBuildPlate.toggle()
+                    }
 
-                Toggle(isOn: $autoRotate) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                }
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .help("Toggle Turntable Auto-Rotation")
+                    ViewportHUDIconButton(
+                        title: "Toggle Turntable Auto-Rotation",
+                        systemImage: "arrow.triangle.2.circlepath",
+                        isActive: autoRotate
+                    ) {
+                        autoRotate.toggle()
+                    }
 
-                Button {
-                    cameraPreset = .isometric
-                    cameraResetToken += 1
-                } label: {
-                    Image(systemName: "scope")
+                    ViewportHUDIconButton(
+                        title: "Reset Camera View",
+                        systemImage: "scope",
+                        isActive: false
+                    ) {
+                        cameraPreset = .isometric
+                        cameraResetToken += 1
+                    }
                 }
-                .controlSize(.small)
-                .help("Reset Camera View")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.black.opacity(0.58))
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+            )
             .environment(\.colorScheme, .dark)
-            .clipShape(Capsule())
             .padding(.bottom, 10)
         }
         .task(id: item.filePath) {
@@ -294,6 +321,44 @@ struct Preview3DView: View {
         if !Task.isCancelled {
             isLoading = false
         }
+    }
+}
+
+// MARK: - Circular Floating HUD Icon Button
+
+private struct ViewportHUDIconButton: View {
+    let title: String
+    let systemImage: String
+    let isActive: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(isActive ? .white : .white.opacity(isHovering ? 0.95 : 0.78))
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(
+                            isActive
+                                ? Color.accentColor
+                                : (isHovering ? Color.white.opacity(0.14) : Color.clear)
+                        )
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if isHovering != hovering {
+                isHovering = hovering
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .help(title)
     }
 }
 
