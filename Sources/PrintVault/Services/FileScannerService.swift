@@ -52,7 +52,7 @@ public final class FileScannerService {
     public var isScanningSpotlight: Bool = false
     public var isScanningFolders: Bool = false
     public var isAnalyzingMeshes: Bool = false
-    public var statusMessage: String = "Ready"
+    public var statusMessage: LocalizedStringResource = "Ready"
     public var lastScanNewCount: Int = 0
     public var analyzedProgress: Double = 0
 
@@ -132,7 +132,7 @@ public final class FileScannerService {
         saveContext(context, operation: "watched folder scan")
         lastScanNewCount += totalAdded
         statusMessage = totalAdded > 0
-            ? "Added \(totalAdded) new 3D model(s) from folders."
+            ? "Added ^[\(totalAdded) new 3D model](inflect: true) from folders."
             : "Watched folders up to date."
     }
 
@@ -315,7 +315,7 @@ public final class FileScannerService {
         }
         if removed > 0 {
             saveContext(context, operation: "pruning missing files")
-            statusMessage = "Removed \(removed) missing file(s) from library."
+            statusMessage = "Removed ^[\(removed) missing file](inflect: true) from library."
         } else {
             statusMessage = "All library files are present on disk."
         }
@@ -485,6 +485,7 @@ public final class FileScannerService {
 
             for (offset, meta) in results.enumerated() {
                 let item = chunk[offset]
+                guard !item.isDeleted else { continue }
                 if let meta {
                     item.vertexCount = meta.vertexCount
                     item.triangleCount = meta.triangleCount
@@ -656,8 +657,8 @@ public final class FileScannerService {
 
         saveContext(context, operation: "clearing organization metadata")
         statusMessage = restoreDefaultCategories
-            ? "Cleared metadata on \(clearedItems) model(s) and restored \(PrintCategory.defaultSeeds.count) default categories."
-            : "Cleared metadata on \(clearedItems) model(s) and removed \(deletedCategories) categor\(deletedCategories == 1 ? "y" : "ies")."
+            ? "Cleared metadata on ^[\(clearedItems) model](inflect: true) and restored ^[\(PrintCategory.defaultSeeds.count) default category](inflect: true)."
+            : "Cleared metadata on ^[\(clearedItems) model](inflect: true) and removed ^[\(deletedCategories) category](inflect: true)."
         return (clearedItems, deletedCategories)
     }
 

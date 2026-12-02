@@ -214,6 +214,40 @@ public final class ThumbnailService {
         }
     }
 
+    public func invalidateThumbnails(for paths: Set<String>) {
+        guard !paths.isEmpty else { return }
+
+        let matchingLookupKeys = latestKeyByPathAndSize.keys.filter { lookupKey in
+            guard let sep = lookupKey.lastIndex(of: "|") else { return false }
+            return paths.contains(String(lookupKey[..<sep]))
+        }
+        for lookupKey in matchingLookupKeys {
+            if let fullKey = latestKeyByPathAndSize.removeValue(forKey: lookupKey) {
+                memoryCache.removeObject(forKey: fullKey as NSString)
+            }
+        }
+
+        let matchingInFlightKeys = inFlight.keys.filter { fullKey in
+            guard let path = Self.extractPath(fromFullMemoryKey: fullKey) else { return false }
+            return paths.contains(path)
+        }
+        for fullKey in matchingInFlightKeys {
+            if let entry = inFlight.removeValue(forKey: fullKey) {
+                entry.task.cancel()
+            }
+        }
+    }
+
+    private nonisolated static func extractPath(fromFullMemoryKey key: String) -> String? {
+        // Format: "<path>|<modTime>|<mode>|<maxPixel>" — strip the trailing 3 pipe-separated fields
+        var end = key.endIndex
+        for _ in 0..<3 {
+            guard let sep = key[..<end].lastIndex(of: "|") else { return nil }
+            end = sep
+        }
+        return String(key[..<end])
+    }
+
     private func storeInMemory(_ image: NSImage, fullKey: String, path: String, maxPixel: Int) {
         let lookupKey = Self.pathSizeKey(path: path, maxPixel: maxPixel)
         if let oldKey = latestKeyByPathAndSize[lookupKey], oldKey != fullKey {

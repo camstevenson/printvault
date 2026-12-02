@@ -11,8 +11,9 @@ struct ModelGroupCardView: View {
     let slicerProfiles: [SlicerProfile]
     let thumbnailGeneration: Int
     let onSendAllToSlicer: ([PrintFileItem], SlicerProfile?) -> Void
-    let onSelect: () -> Void
+    let onSelect: (_ toggleMultiSelect: Bool) -> Void
     let onOpenGroup: () -> Void
+    let onRequestDelete: (ModelGroup) -> Void
 
     @State private var thumbnailImage: NSImage?
 
@@ -24,8 +25,9 @@ struct ModelGroupCardView: View {
         slicerProfiles: [SlicerProfile],
         thumbnailGeneration: Int = 0,
         onSendAllToSlicer: @escaping ([PrintFileItem], SlicerProfile?) -> Void,
-        onSelect: @escaping () -> Void,
-        onOpenGroup: @escaping () -> Void
+        onSelect: @escaping (_ toggleMultiSelect: Bool) -> Void,
+        onOpenGroup: @escaping () -> Void,
+        onRequestDelete: @escaping (ModelGroup) -> Void
     ) {
         self.group = group
         self.isSelected = isSelected
@@ -36,6 +38,7 @@ struct ModelGroupCardView: View {
         self.onSendAllToSlicer = onSendAllToSlicer
         self.onSelect = onSelect
         self.onOpenGroup = onOpenGroup
+        self.onRequestDelete = onRequestDelete
         _thumbnailImage = State(initialValue: ThumbnailService.shared.cachedThumbnail(for: group.primaryItem.filePath))
     }
 
@@ -194,8 +197,10 @@ struct ModelGroupCardView: View {
             onOpenGroup()
         }
         .onTapGesture {
-            onSelect()
+            let isCmdPressed = NSEvent.modifierFlags.contains(.command)
+            onSelect(isCmdPressed)
         }
+        .accessibilityAddTraits(.isButton)
         .draggable(group.items.map(\.filePath).joined(separator: "\n"))
         .contextMenu {
             contextMenuItems
@@ -269,6 +274,14 @@ struct ModelGroupCardView: View {
             NSWorkspace.shared.open(folderURL)
         } label: {
             Label("Reveal Folder in Finder", systemImage: "folder")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            onRequestDelete(group)
+        } label: {
+            Label("Delete Group (^[\(group.items.count) Model](inflect: true))...", systemImage: "trash")
         }
     }
 }

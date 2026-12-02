@@ -11,6 +11,7 @@ extension Notification.Name {
     static let printVaultImportFiles = Notification.Name("PrintVault.ImportFiles")
     static let printVaultSendSelectedToSlicer = Notification.Name("PrintVault.SendSelectedToSlicer")
     static let printVaultExpandPreview = Notification.Name("PrintVault.ExpandPreview")
+    static let printVaultDeleteSelected = Notification.Name("PrintVault.DeleteSelected")
 }
 
 // MARK: - Sidebar Navigation Selection
@@ -74,12 +75,16 @@ struct ContentView: View {
     @State private var viewMode: BrowserViewMode = .grid
     @AppStorage("PrintVault.GroupRelatedModels") private var groupRelatedModels: Bool = true
     @State private var openedGroupID: String?
+    @State private var selectedGroupID: String?
     @State private var showInspector: Bool = true
 
     @State private var showSlicerSettings: Bool = false
     @State private var showAICategorizeSheet: Bool = false
     @State private var showCategorySheet: Bool = false
     @State private var showClearMetadataConfirmation: Bool = false
+    @State private var pendingDeletion: ModelDeletionRequest?
+    @State private var deletionErrorMessage: LocalizedStringResource?
+    @State private var isDeletingModels: Bool = false
     @State private var editingCategory: PrintCategory?
     @State private var categoryNameDraft: String = ""
     @State private var categoryIconDraft: String = "cube.box.fill"
@@ -413,7 +418,7 @@ struct ContentView: View {
                             item.category = category
                         }
                         try? modelContext.save()
-                        scanner.statusMessage = "Moved \(matchingItems.count) model(s) to \(category.name)."
+                        scanner.statusMessage = "Moved ^[\(matchingItems.count) model](inflect: true) to \(category.name)."
                     }
                     return true
                 },
@@ -461,13 +466,21 @@ struct ContentView: View {
                         containingGroup: activeItemGroup,
                         watchedFolderPaths: watchedFolders.map(\.path),
                         onSelectSiblingPart: { sibling in
+                            selectedGroupID = nil
                             selectedItemPaths = [sibling.filePath]
                             primarySelectedPath = sibling.filePath
                         },
                         onOpenGroup: activeItemGroup.map { group in
                             {
                                 openedGroupID = group.id
+                                selectedGroupID = nil
                             }
+                        },
+                        onRequestDeleteModel: { targetItem in
+                            requestDeletion(.single(targetItem))
+                        },
+                        onRequestDeleteGroup: { targetGroup in
+                            requestDeletion(.group(targetGroup))
                         }
                     )
                 } else {
@@ -478,12 +491,14 @@ struct ContentView: View {
         }
         .onChange(of: sidebarFilter) { _, _ in
             openedGroupID = nil
+            selectedGroupID = nil
             selectedItemPaths.removeAll()
             primarySelectedPath = nil
         }
         .onChange(of: groupRelatedModels) { _, isGrouped in
             if !isGrouped {
                 openedGroupID = nil
+                selectedGroupID = nil
             }
         }
         .task(id: libraryDigest) {
@@ -506,6 +521,9 @@ struct ContentView: View {
             if let gid = openedGroupID, projection.groupByID[gid] == nil {
                 openedGroupID = nil
             }
+            if let gid = selectedGroupID, projection.groupByID[gid] == nil {
+                selectedGroupID = nil
+            }
         }
         .searchable(text: $searchText, placement: .toolbar, prompt: "Search STL, 3MF, tags, designer, source...")
         .toolbar {
@@ -524,7 +542,7 @@ struct ContentView: View {
                 watchedFolderPaths: watchedFolders.map(\.path),
                 onRunKeywordFallback: {
                     let count = scanner.autoCategorizeUncategorized(context: modelContext)
-                    scanner.statusMessage = "Keyword rules categorized \(count) model(s)."
+                    scanner.statusMessage = "Keyword rules categorized ^[\(count) model](inflect: true)."
                     return count
                 }
             )
@@ -544,7 +562,22 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will clear category assignments, tags, and notes across \(allItems.count) model\(allItems.count == 1 ? "" : "s") and delete all \(categories.count) categor\(categories.count == 1 ? "y" : "ies"). Your 3D files on disk will not be modified or deleted.")
+            Text("This will clear category assignments, tags, and notes across ^[\(allItems.count) model](inflect: true) and delete all ^[\(categories.count) category](inflect: true). Your 3D files on disk will not be modified or deleted.")
+        }
+        .alert(
+            pendingDeletion?.alertTitle ?? "Delete Models?",
+            item: $pendingDeletion
+        ) { request in
+            Button(request.confirmButtonTitle, role: .destructive) {
+                executeDeletion(request)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.alertMessage)
+        }
+        .alert("Could Not Delete Some Files", item: $deletionErrorMessage) { _ in
+        } message: { message in
+            Text(message)
         }
         .onReceive(NotificationCenter.default.publisher(for: .printVaultScanFiles)) { _ in
             Task {
@@ -567,6 +600,9 @@ struct ContentView: View {
             if let active = resolveSelectedItem(in: currentScope) {
                 expandedPreviewItem = active
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .printVaultDeleteSelected)) { _ in
+            handleDeleteSelectedCommand()
         }
         .task {
             await bootstrapInitialDataAndScan()
@@ -821,17 +857,17 @@ struct ContentView: View {
             // Sub-header bar
             HStack(spacing: 12) {
                 if let opened = activeOpenedGroup {
-                    Text("\(opened.items.count) part\(opened.items.count == 1 ? "" : "s") in \(opened.title)")
+                    Text("^[\(opened.items.count) part](inflect: true) in \(opened.title)")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else if groupRelatedModels && groupCount > 0 {
-                    Text("\(browserEntries.count) group\(browserEntries.count == 1 ? "" : "s") (\(displayedItems.count) file\(displayedItems.count == 1 ? "" : "s"))")
+                    Text("^[\(browserEntries.count) group](inflect: true) (^[\(displayedItems.count) file](inflect: true))")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
-                    Text("\(displayedItems.count) file\(displayedItems.count == 1 ? "" : "s")")
+                    Text("^[\(displayedItems.count) file](inflect: true)")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -931,6 +967,9 @@ struct ContentView: View {
                                     },
                                     onDoubleClick: {
                                         expandedPreviewItem = item
+                                    },
+                                    onRequestDelete: { targetItem in
+                                        requestDeletion(.single(targetItem))
                                     }
                                 )
                             }
@@ -957,10 +996,14 @@ struct ContentView: View {
                                         },
                                         onDoubleClick: {
                                             expandedPreviewItem = item
+                                        },
+                                        onRequestDelete: { targetItem in
+                                            requestDeletion(.single(targetItem))
                                         }
                                     )
                                 case .group(let group):
-                                    let isSelected = group.items.contains(where: { selectedItemPaths.contains($0.filePath) })
+                                    let isSelected = selectedGroupID == group.id
+                                        || group.items.contains(where: { selectedItemPaths.contains($0.filePath) })
                                         || (selectedItemPaths.isEmpty && group.items.contains(where: { $0.filePath == activeItem?.filePath }))
                                     ModelGroupCardView(
                                         group: group,
@@ -974,14 +1017,17 @@ struct ContentView: View {
                                                 _ = await slicerService.sendToSlicer(items: itemsToSlice, using: profile)
                                             }
                                         },
-                                        onSelect: {
-                                            selectedItemPaths = [group.primaryItem.filePath]
-                                            primarySelectedPath = group.primaryItem.filePath
+                                        onSelect: { toggleMulti in
+                                            handleGroupSelection(for: group, toggleMulti: toggleMulti)
                                         },
                                         onOpenGroup: {
                                             openedGroupID = group.id
+                                            selectedGroupID = nil
                                             selectedItemPaths = [group.primaryItem.filePath]
                                             primarySelectedPath = group.primaryItem.filePath
+                                        },
+                                        onRequestDelete: { targetGroup in
+                                            requestDeletion(.group(targetGroup))
                                         }
                                     )
                                 }
@@ -1065,6 +1111,14 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
+
+            Button(role: .destructive) {
+                requestDeletion(.group(group))
+            } label: {
+                Label("Delete Group...", systemImage: "trash")
+            }
+            .controlSize(.small)
+            .help("Delete all \(group.items.count) models in \(group.title)...")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -1120,9 +1174,18 @@ struct ContentView: View {
             }
             .controlSize(.small)
 
+            Button(role: .destructive) {
+                requestDeletion(.items(batchItems))
+            } label: {
+                Label("Delete...", systemImage: "trash")
+            }
+            .controlSize(.small)
+            .help("Delete \(batchItems.count) selected models...")
+
             Spacer()
 
             Button("Clear") {
+                selectedGroupID = nil
                 selectedItemPaths.removeAll()
                 primarySelectedPath = nil
             }
@@ -1333,17 +1396,19 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                             .onTapGesture(count: 2) {
                                 openedGroupID = group.id
+                                selectedGroupID = nil
                                 selectedItemPaths = [group.primaryItem.filePath]
                                 primarySelectedPath = group.primaryItem.filePath
                             }
                             .onTapGesture {
-                                selectedItemPaths = [group.primaryItem.filePath]
-                                primarySelectedPath = group.primaryItem.filePath
+                                handleGroupSelection(for: group, toggleMulti: NSEvent.modifierFlags.contains(.command))
                             }
+                            .accessibilityAddTraits(.isButton)
                             .draggable(group.items.map(\.filePath).joined(separator: "\n"))
                             .contextMenu {
                                 Button {
                                     openedGroupID = group.id
+                                    selectedGroupID = nil
                                     selectedItemPaths = [group.primaryItem.filePath]
                                     primarySelectedPath = group.primaryItem.filePath
                                 } label: {
@@ -1375,8 +1440,31 @@ struct ContentView: View {
                                         }
                                     }
                                 }
+
+                                Divider()
+
+                                Button {
+                                    let folderURL = group.primaryItem.fileURL.deletingLastPathComponent()
+                                    NSWorkspace.shared.open(folderURL)
+                                } label: {
+                                    Label("Reveal Folder in Finder", systemImage: "folder")
+                                }
+
+                                Divider()
+
+                                Button(role: .destructive) {
+                                    requestDeletion(.group(group))
+                                } label: {
+                                    Label("Delete Group (^[\(group.items.count) Model](inflect: true))...", systemImage: "trash")
+                                }
                             }
                         }
+                        .listRowBackground(
+                            (selectedGroupID == group.id
+                                || group.items.allSatisfy({ selectedItemPaths.contains($0.filePath) }))
+                                ? Color.accentColor.opacity(0.14)
+                                : Color.clear
+                        )
                     }
                 }
             }
@@ -1464,15 +1552,18 @@ struct ContentView: View {
         }
 
         Button(role: .destructive) {
-            modelContext.delete(item)
-            try? modelContext.save()
+            requestDeletion(.single(item))
         } label: {
-            Label("Remove from Library", systemImage: "trash")
+            Label("Delete...", systemImage: "trash")
         }
     }
 
     private func handleSelection(for item: PrintFileItem, toggleMulti: Bool) {
         if toggleMulti {
+            if let prevGID = selectedGroupID, let prevGroup = projection.groupByID[prevGID] {
+                selectedItemPaths.formUnion(prevGroup.items.map(\.filePath))
+                selectedGroupID = nil
+            }
             if selectedItemPaths.contains(item.filePath) {
                 selectedItemPaths.remove(item.filePath)
                 if primarySelectedPath == item.filePath {
@@ -1483,8 +1574,112 @@ struct ContentView: View {
                 primarySelectedPath = item.filePath
             }
         } else {
+            selectedGroupID = nil
             selectedItemPaths = [item.filePath]
             primarySelectedPath = item.filePath
+        }
+    }
+
+    private func handleGroupSelection(for group: ModelGroup, toggleMulti: Bool) {
+        if toggleMulti {
+            if let prevGID = selectedGroupID, let prevGroup = projection.groupByID[prevGID] {
+                selectedItemPaths.formUnion(prevGroup.items.map(\.filePath))
+                selectedGroupID = nil
+            }
+            let groupPaths = Set(group.items.map(\.filePath))
+            if groupPaths.isSubset(of: selectedItemPaths) {
+                selectedItemPaths.subtract(groupPaths)
+                if let primary = primarySelectedPath, groupPaths.contains(primary) {
+                    primarySelectedPath = selectedItemPaths.first
+                }
+            } else {
+                selectedItemPaths.formUnion(groupPaths)
+                primarySelectedPath = group.primaryItem.filePath
+            }
+        } else {
+            selectedGroupID = group.id
+            selectedItemPaths = [group.primaryItem.filePath]
+            primarySelectedPath = group.primaryItem.filePath
+        }
+    }
+
+    private func requestDeletion(_ request: ModelDeletionRequest?) {
+        guard !isDeletingModels, let request else { return }
+        pendingDeletion = request
+    }
+
+    private func handleDeleteSelectedCommand() {
+        guard !isDeletingModels,
+              pendingDeletion == nil,
+              deletionErrorMessage == nil,
+              !showClearMetadataConfirmation,
+              !showCategorySheet,
+              !showSlicerSettings,
+              !showAICategorizeSheet,
+              expandedPreviewItem == nil else {
+            return
+        }
+        if let textView = NSApp.keyWindow?.firstResponder as? NSTextView, textView.isEditable {
+            return
+        }
+
+        if openedGroupID == nil {
+            if let gid = selectedGroupID, let group = projection.groupByID[gid] {
+                requestDeletion(.group(group))
+                return
+            }
+            if selectedItemPaths.isEmpty, case .group(let firstGroup) = projection.browserEntries.first {
+                requestDeletion(.group(firstGroup))
+                return
+            }
+            let items = resolveSelectedItems(in: projection.displayedItems)
+            requestDeletion(.items(items))
+        } else {
+            let currentScope = openedGroupID.flatMap { projection.groupByID[$0]?.items } ?? projection.displayedItems
+            let items = resolveSelectedItems(in: currentScope)
+            requestDeletion(.items(items))
+        }
+    }
+
+    private func executeDeletion(_ request: ModelDeletionRequest) {
+        guard !isDeletingModels else { return }
+        isDeletingModels = true
+        pendingDeletion = nil
+
+        Task {
+            defer { isDeletingModels = false }
+            let result = await ModelDeletionService.delete(
+                request,
+                context: modelContext
+            )
+
+            if !result.deletedPaths.isEmpty {
+                thumbnailService.invalidateThumbnails(for: result.deletedPaths)
+                vlmService.suggestions.removeAll { result.deletedPaths.contains($0.itemFilePath) }
+                if let expanded = expandedPreviewItem, result.deletedPaths.contains(expanded.filePath) {
+                    expandedPreviewItem = nil
+                }
+                selectedItemPaths.subtract(result.deletedPaths)
+                if let primary = primarySelectedPath, result.deletedPaths.contains(primary) {
+                    primarySelectedPath = selectedItemPaths.first
+                }
+                if let gid = selectedGroupID,
+                   let group = projection.groupByID[gid],
+                   group.items.allSatisfy({ result.deletedPaths.contains($0.filePath) }) {
+                    selectedGroupID = nil
+                }
+                if let gid = openedGroupID,
+                   let group = projection.groupByID[gid],
+                   group.items.allSatisfy({ result.deletedPaths.contains($0.filePath) }) {
+                    openedGroupID = nil
+                }
+            }
+
+            scanner.statusMessage = result.statusSummary
+
+            if let errorMessage = result.failureAlertMessage {
+                deletionErrorMessage = errorMessage
+            }
         }
     }
 
@@ -1591,7 +1786,7 @@ struct ContentView: View {
                 Button {
                     let (removed, moved) = VLMCategorizerService.mergeDuplicateCategories(context: modelContext)
                     scanner.statusMessage = removed > 0
-                        ? "Merged \(removed) duplicate categor\(removed == 1 ? "y" : "ies") (\(moved) model\(moved == 1 ? "" : "s") moved)."
+                        ? "Merged ^[\(removed) duplicate category](inflect: true) (^[\(moved) model](inflect: true) moved)."
                         : "No duplicate categories found."
                 } label: {
                     Label("Merge Duplicate Categories", systemImage: "arrow.triangle.merge")

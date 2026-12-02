@@ -95,6 +95,13 @@ struct PrintVaultApp: App {
                     NotificationCenter.default.post(name: .printVaultExpandPreview, object: nil)
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Delete Selected...") {
+                    NotificationCenter.default.post(name: .printVaultDeleteSelected, object: nil)
+                }
+                .keyboardShortcut(.delete, modifiers: [.command])
             }
         }
 

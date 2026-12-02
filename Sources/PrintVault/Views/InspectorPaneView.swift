@@ -14,10 +14,12 @@ struct InspectorPaneView: View {
     var watchedFolderPaths: [String] = []
     var onSelectSiblingPart: ((PrintFileItem) -> Void)? = nil
     var onOpenGroup: (() -> Void)? = nil
+    var onRequestDeleteModel: ((PrintFileItem) -> Void)? = nil
+    var onRequestDeleteGroup: ((ModelGroup) -> Void)? = nil
 
     @AppStorage("PrintVault.EstimatedInfillPercent") private var estimatedInfillPercent: Double = 20.0
     @State private var newTagText: String = ""
-    @State private var slicerFeedbackBanner: String?
+    @State private var slicerFeedbackBanner: LocalizedStringResource?
     @State private var showExpandedPreview: Bool = false
     @State private var classifyingItemPath: String?
     @State private var aiClassificationTask: Task<Void, Never>?
@@ -383,14 +385,16 @@ struct InspectorPaneView: View {
 
                             Spacer()
 
-                            Button(role: .destructive) {
-                                modelContext.delete(item)
-                                try? modelContext.save()
-                            } label: {
-                                Image(systemName: "trash")
+                            if let onRequestDeleteModel {
+                                Button(role: .destructive) {
+                                    onRequestDeleteModel(item)
+                                } label: {
+                                    Label("Delete Model", systemImage: "trash")
+                                        .labelStyle(.iconOnly)
+                                }
+                                .controlSize(.small)
+                                .help("Delete “\(item.displayTitle)”...")
                             }
-                            .controlSize(.small)
-                            .help("Remove from PrintVault Library (does not delete file on disk)")
                         }
                     }
                 }
@@ -436,6 +440,16 @@ struct InspectorPaneView: View {
                 }
                 .controlSize(.mini)
                 .help("Send all \(group.items.count) parts to \(slicerService.defaultProfile.name)")
+                if let onRequestDeleteGroup {
+                    Button(role: .destructive) {
+                        onRequestDeleteGroup(group)
+                    } label: {
+                        Label("Delete Group", systemImage: "trash")
+                            .labelStyle(.iconOnly)
+                    }
+                    .controlSize(.mini)
+                    .help("Delete all \(group.items.count) models in \(group.title)...")
+                }
             }
 
             ScrollView {

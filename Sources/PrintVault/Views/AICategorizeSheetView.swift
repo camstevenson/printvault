@@ -28,7 +28,7 @@ struct AICategorizeSheetView: View {
 
     @State private var scope: AICategorizeScope = .uncategorized
     @State private var maxBatchLimit: Int = 50
-    @State private var statusBanner: String?
+    @State private var statusBanner: LocalizedStringResource?
     @State private var pendingCancelAction: PendingCancelAction?
 
     private var targetItems: [PrintFileItem] {
@@ -67,7 +67,7 @@ struct AICategorizeSheetView: View {
         vlmService.isRunning || vlmService.isPullingModel || unappliedSuggestionCount > 0
     }
 
-    private var alertTitle: String {
+    private var alertTitle: LocalizedStringResource {
         switch pendingCancelAction {
         case .stopBatch:
             return "Cancel AI Categorization?"
@@ -84,7 +84,7 @@ struct AICategorizeSheetView: View {
         }
     }
 
-    private var alertMessage: String {
+    private var alertMessage: LocalizedStringResource {
         switch pendingCancelAction {
         case .stopBatch:
             return "AI categorization is currently in progress (\(vlmService.completedCount) of \(vlmService.totalCount) completed). Cancel the remaining models? Suggestions already generated will stay available to review."
@@ -94,14 +94,14 @@ struct AICategorizeSheetView: View {
             } else if vlmService.isPullingModel {
                 return "Downloading the local vision model is still in progress (\(Int(vlmService.pullProgress * 100))%). Closing now will cancel the download."
             } else {
-                return "You have \(unappliedSuggestionCount) unapplied AI suggestion\(unappliedSuggestionCount == 1 ? "" : "s"). Closing now will discard them."
+                return "You have ^[\(unappliedSuggestionCount) unapplied AI suggestion](inflect: true). Closing now will discard them."
             }
         case .none:
             return ""
         }
     }
 
-    private var alertConfirmButtonTitle: String {
+    private var alertConfirmButtonTitle: LocalizedStringResource {
         switch pendingCancelAction {
         case .stopBatch:
             return "Cancel Analysis"
@@ -481,7 +481,7 @@ struct AICategorizeSheetView: View {
                                 watchedFolderPaths: watchedFolderPaths
                             )
                         } label: {
-                            Label("Analyze \(targetItems.count) Model\(targetItems.count == 1 ? "" : "s")", systemImage: "sparkles")
+                            Label("Analyze ^[\(targetItems.count) Model](inflect: true)", systemImage: "sparkles")
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canRunVLM)
@@ -557,17 +557,22 @@ struct AICategorizeSheetView: View {
         HStack(spacing: 10) {
             Button {
                 let count = onRunKeywordFallback()
-                statusBanner = "Keyword rules categorized \(count) model(s)."
+                statusBanner = "Keyword rules categorized ^[\(count) model](inflect: true)."
             } label: {
                 Label("Quick Keyword Match", systemImage: "text.magnifyingglass")
             }
             .controlSize(.small)
             .help("Run instant filename/folder keyword heuristics without invoking the VLM")
 
-            if let banner = statusBanner ?? vlmService.lastError {
-                Text(banner)
+            if let statusBanner {
+                Text(statusBanner)
                     .font(.caption)
-                    .foregroundStyle(vlmService.lastError != nil && statusBanner == nil ? .red : .secondary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if let error = vlmService.lastError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
                     .lineLimit(1)
             }
 
@@ -595,7 +600,7 @@ struct AICategorizeSheetView: View {
                         existingCategories: categories,
                         context: modelContext
                     )
-                    statusBanner = "Applied AI categories to \(count) model(s)."
+                    statusBanner = "Applied AI categories to ^[\(count) model](inflect: true)."
                 } label: {
                     Label("Apply Selected (\(selectedSuggestionCount))", systemImage: "checkmark.circle.fill")
                 }

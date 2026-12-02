@@ -268,7 +268,7 @@ public struct SlicerHookEvent: Identifiable, Sendable {
     public let fileNames: [String]
     public let commandDescription: String
     public let succeeded: Bool
-    public let message: String
+    public let message: LocalizedStringResource
     public let hookOutput: String?
 }
 
@@ -288,7 +288,7 @@ public final class SlicerService {
     public var defaultSlicerId: String = "bambu-studio"
     public var hookConfig: SlicerHookConfiguration = SlicerHookConfiguration()
     public var recentEvents: [SlicerHookEvent] = []
-    public var lastStatusBanner: String?
+    public var lastStatusBanner: LocalizedStringResource?
     public var detectionRefreshCount: Int = 0
     public private(set) var installedProfileIDs: Set<String> = []
 
@@ -616,7 +616,7 @@ public final class SlicerService {
         profile: SlicerProfile,
         items: [PrintFileItem],
         fileURLs: [URL]
-    ) async -> (Bool, String, String) {
+    ) async -> (Bool, String, LocalizedStringResource) {
         // Mode A: Direct CLI execution or custom CLI flags
         let hasCustomArgs = profile.cliArgumentsTemplate.trimmingCharacters(in: .whitespaces) != "{file}"
         if profile.useDirectCLIExecution || hasCustomArgs {
@@ -655,7 +655,7 @@ public final class SlicerService {
             let cmdDesc = "open -a \(Self.shellEscape(appURL.path)) " + fileURLs.map { Self.shellEscape($0.path) }.joined(separator: " ")
             do {
                 _ = try await NSWorkspace.shared.open(fileURLs, withApplicationAt: appURL, configuration: config)
-                return (true, cmdDesc, "Sent \(fileURLs.count) file(s) to \(profile.name).")
+                return (true, cmdDesc, "Sent ^[\(fileURLs.count) file](inflect: true) to \(profile.name).")
             } catch {
                 return (false, cmdDesc, "Failed to open \(profile.name): \(error.localizedDescription)")
             }
@@ -672,7 +672,7 @@ public final class SlicerService {
             }
 
             let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            let msg = detail.isEmpty
+            let msg: LocalizedStringResource = detail.isEmpty
                 ? "\(profile.name) was not found at \(profile.appPath). Configure its path in Slicer Hooks Settings."
                 : "\(profile.name) could not be opened: \(detail)"
             return (false, cmdDesc, msg)
@@ -870,7 +870,7 @@ public final class SlicerService {
         fileNames: [String],
         command: String,
         succeeded: Bool,
-        message: String,
+        message: LocalizedStringResource,
         hookOutput: String?
     ) {
         let event = SlicerHookEvent(

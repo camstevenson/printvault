@@ -1448,4 +1448,152 @@ struct PrintVaultTests {
             ) == "Modular Paint Station"
         )
     }
+
+    // MARK: - Model & Group Deletion
+
+    @Test("ModelDeletionRequest formats Move to Trash confirmation copy accurately for single, group, multi-select, and missing files")
+    @MainActor
+    func modelDeletionRequestCopyAndDeduplication() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let existingA = dir.appendingPathComponent("Dragon_Head.stl")
+        let existingB = dir.appendingPathComponent("Dragon_Wings.stl")
+        let missingC = dir.appendingPathComponent("Dragon_Tail.stl")
+        try Data(repeating: 1, count: 1024).write(to: existingA)
+        try Data(repeating: 2, count: 2048).write(to: existingB)
+
+        let itemA = makeTestItem(path: existingA.path, fileSize: 1024)
+        let itemB = makeTestItem(path: existingB.path, fileSize: 2048)
+        let itemMissing = makeTestItem(path: missingC.path, fileSize: 512)
+
+        func rendered(_ resource: LocalizedStringResource) -> String {
+            String(AttributedString(localized: resource).characters)
+        }
+
+        // Empty selection returns nil; single-item selection normalizes to .single
+        #expect(ModelDeletionRequest.items([]) == nil)
+        let singleReq = try #require(ModelDeletionRequest.items([itemA, itemA]))
+        #expect(singleReq.scope == .single)
+        #expect(singleReq.itemCount == 1)
+        #expect(singleReq.existingOnDiskCount == 1)
+        #expect(rendered(singleReq.alertTitle) == "Delete “Dragon_Head”?")
+        #expect(rendered(singleReq.confirmButtonTitle) == "Move to Trash")
+        #expect(rendered(singleReq.alertMessage).contains("Dragon_Head.stl"))
+        #expect(rendered(singleReq.alertMessage).contains("moved to the Trash"))
+
+        // Single missing file removes the orphaned entry
+        let missingSingle = ModelDeletionRequest.single(itemMissing)
+        #expect(missingSingle.existingOnDiskCount == 0)
+        #expect(rendered(missingSingle.confirmButtonTitle) == "Remove Missing Entry")
+        #expect(rendered(missingSingle.alertMessage).contains("already missing on disk"))
+
+        // Group with all files present on disk
+        let fullGroup = ModelGroup(
+            id: "folder:\(dir.path)",
+            title: "Red Dragon",
+            items: [itemA, itemB],
+            primaryItem: itemA,
+            reason: .projectFolder
+        )
+        let fullGroupReq = try #require(ModelDeletionRequest.group(fullGroup))
+        #expect(fullGroupReq.scope == .group(title: "Red Dragon"))
+        #expect(fullGroupReq.itemCount == 2)
+        #expect(fullGroupReq.existingOnDiskCount == 2)
+        #expect(rendered(fullGroupReq.alertTitle) == "Delete Group “Red Dragon” (2 Models)?")
+        #expect(rendered(fullGroupReq.confirmButtonTitle) == "Move 2 Files to Trash")
+        #expect(rendered(fullGroupReq.alertMessage).contains("moved to the Trash"))
+
+        // Group with mixed existing and missing files
+        let partialGroupReq = try #require(
+            ModelDeletionRequest.group(title: "Red Dragon", items: [itemA, itemB, itemMissing, itemA])
+        )
+        #expect(partialGroupReq.itemCount == 3)
+        #expect(partialGroupReq.existingOnDiskCount == 2)
+        #expect(rendered(partialGroupReq.confirmButtonTitle) == "Move 2 Existing Files to Trash")
+        #expect(rendered(partialGroupReq.alertMessage).contains("2 of 3 model files"))
+
+        // Multiple selection
+        let multiReq = try #require(ModelDeletionRequest.items([itemA, itemB]))
+        #expect(multiReq.scope == .multiple)
+        #expect(rendered(multiReq.alertTitle) == "Delete 2 Models?")
+        #expect(rendered(multiReq.confirmButtonTitle) == "Move 2 Files to Trash")
+    }
+
+    @Test("ModelDeletionService moves files to Trash, handles missing files, and preserves library records on trash failure")
+    @MainActor
+    func modelDeletionMoveToTrashAndPartialFailure() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fakeTrash = dir.appendingPathComponent("FakeTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        let okFile = dir.appendingPathComponent("Castle_Base.stl")
+        let failFile = dir.appendingPathComponent("Castle_Locked.stl")
+        let missingFile = dir.appendingPathComponent("Castle_Gone.stl")
+        let untouchedFile = dir.appendingPathComponent("Other_Model.stl")
+        try Data("ok".utf8).write(to: okFile)
+        try Data("locked".utf8).write(to: failFile)
+        try Data("keep".utf8).write(to: untouchedFile)
+
+        let schema = Schema([PrintFileItem.self, PrintCategory.self, WatchedFolder.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let ctx = container.mainContext
+
+        let okItem = makeTestItem(path: okFile.path, fileSize: 2)
+        let failItem = makeTestItem(path: failFile.path, fileSize: 6)
+        let missingItem = makeTestItem(path: missingFile.path, fileSize: 4)
+        let untouchedItem = makeTestItem(path: untouchedFile.path, fileSize: 4)
+        ctx.insert(okItem)
+        ctx.insert(failItem)
+        ctx.insert(missingItem)
+        ctx.insert(untouchedItem)
+        try ctx.save()
+
+        struct SimulatedTrashError: LocalizedError {
+            var errorDescription: String? { "Permission denied" }
+        }
+
+        let failPath = failFile.path
+        let trashDirPath = fakeTrash.path
+        let request = try #require(
+            ModelDeletionRequest.group(title: "Castle", items: [okItem, failItem, missingItem])
+        )
+        let result = await ModelDeletionService.delete(
+            request,
+            context: ctx
+        ) { url in
+            if url.path == failPath {
+                throw SimulatedTrashError()
+            }
+            let destination = URL(fileURLWithPath: trashDirPath).appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: destination)
+        }
+
+        #expect(result.hasFailures == true)
+        #expect(result.trashedFileCount == 1)
+        #expect(result.alreadyMissingFileCount == 1)
+        #expect(result.deletedPaths == Set([okFile.path, missingFile.path]))
+        #expect(result.failures.count == 1)
+        #expect(result.failures.first?.fileName == "Castle_Locked.stl")
+        #expect(String(AttributedString(localized: result.statusSummary).characters) == "Deleted 2 models; 1 file could not be moved to Trash.")
+        let failureMessage = try #require(result.failureAlertMessage)
+        let renderedFailureMessage = String(AttributedString(localized: failureMessage).characters)
+        #expect(renderedFailureMessage.contains("Castle_Locked.stl"))
+        #expect(renderedFailureMessage.contains("Permission denied"))
+
+        // okFile was moved to fakeTrash; failFile and untouchedFile remain on disk
+        #expect(FileManager.default.fileExists(atPath: okFile.path) == false)
+        #expect(FileManager.default.fileExists(atPath: fakeTrash.appendingPathComponent("Castle_Base.stl").path) == true)
+        #expect(FileManager.default.fileExists(atPath: failFile.path) == true)
+        #expect(FileManager.default.fileExists(atPath: untouchedFile.path) == true)
+
+        // Failed item stays in SwiftData so it is not silently orphaned; succeeded & missing items are deleted
+        let remainingPaths = Set(try ctx.fetch(FetchDescriptor<PrintFileItem>()).map(\.filePath))
+        #expect(remainingPaths == Set([failFile.path, untouchedFile.path]))
+    }
 }

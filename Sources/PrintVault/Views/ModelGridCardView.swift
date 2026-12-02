@@ -13,6 +13,7 @@ struct ModelGridCardView: View {
     let onSendToSlicer: (PrintFileItem, SlicerProfile?) -> Void
     let onSelect: (_ toggleMultiSelect: Bool) -> Void
     var onDoubleClick: (() -> Void)? = nil
+    let onRequestDelete: (PrintFileItem) -> Void
 
     @State private var thumbnailImage: NSImage?
 
@@ -25,7 +26,8 @@ struct ModelGridCardView: View {
         thumbnailGeneration: Int = 0,
         onSendToSlicer: @escaping (PrintFileItem, SlicerProfile?) -> Void,
         onSelect: @escaping (_ toggleMultiSelect: Bool) -> Void,
-        onDoubleClick: (() -> Void)? = nil
+        onDoubleClick: (() -> Void)? = nil,
+        onRequestDelete: @escaping (PrintFileItem) -> Void
     ) {
         self.item = item
         self.isSelected = isSelected
@@ -36,6 +38,7 @@ struct ModelGridCardView: View {
         self.onSendToSlicer = onSendToSlicer
         self.onSelect = onSelect
         self.onDoubleClick = onDoubleClick
+        self.onRequestDelete = onRequestDelete
         // Synchronous memory-cache hit avoids empty flash + layout churn during scrolling
         _thumbnailImage = State(initialValue: ThumbnailService.shared.cachedThumbnail(for: item.filePath))
     }
@@ -267,10 +270,9 @@ struct ModelGridCardView: View {
         }
 
         Button(role: .destructive) {
-            modelContext.delete(item)
-            try? modelContext.save()
+            onRequestDelete(item)
         } label: {
-            Label("Remove from Library", systemImage: "trash")
+            Label("Delete...", systemImage: "trash")
         }
     }
 }
