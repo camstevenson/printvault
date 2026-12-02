@@ -57,7 +57,7 @@ struct PrintVaultApp: App {
     }
 
     var body: some Scene {
-        Window("PrintVault — 3D Print Library & Slicer Hub", id: "main") {
+        Window("PrintVault", id: "main") {
             ContentView(persistenceWarning: persistenceWarning)
                 .frame(minWidth: 1080, minHeight: 680)
         }

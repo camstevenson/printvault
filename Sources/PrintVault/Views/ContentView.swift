@@ -50,6 +50,8 @@ struct ContentView: View {
     var persistenceWarning: String? = nil
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.controlActiveState) private var controlActiveState
 
     @Query(sort: \PrintFileItem.dateModified, order: .reverse)
     private var allItems: [PrintFileItem]
@@ -78,7 +80,6 @@ struct ContentView: View {
     @State private var selectedGroupID: String?
     @State private var showInspector: Bool = true
 
-    @State private var showSlicerSettings: Bool = false
     @State private var showAICategorizeSheet: Bool = false
     @State private var showCategorySheet: Bool = false
     @State private var showClearMetadataConfirmation: Bool = false
@@ -452,6 +453,22 @@ struct ContentView: View {
                 activeItem: activeItem
             )
             .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle(navigationTitleText(activeOpenedGroup: activeOpenedGroup))
+            .navigationSubtitle(
+                navigationSubtitleText(
+                    displayedItems: displayedItems,
+                    browserEntries: browserEntries,
+                    activeOpenedGroup: activeOpenedGroup
+                )
+            )
+            .searchable(
+                text: $searchText,
+                placement: .toolbarPrincipal,
+                prompt: "Search STL, 3MF, tags, designer, source…"
+            )
+            .toolbar {
+                toolbarContent
+            }
         }
         .inspector(isPresented: $showInspector) {
             Group {
@@ -461,7 +478,7 @@ struct ContentView: View {
                         categories: categories,
                         slicerService: slicerService,
                         vlmService: vlmService,
-                        onOpenSlicerSettings: { showSlicerSettings = true },
+                        onOpenSlicerSettings: { openSettings() },
                         onOpenAICategorize: { showAICategorizeSheet = true },
                         containingGroup: activeItemGroup,
                         watchedFolderPaths: watchedFolders.map(\.path),
@@ -488,6 +505,19 @@ struct ContentView: View {
                 }
             }
             .inspectorColumnWidth(min: 320, ideal: 355, max: 420)
+            .toolbar {
+                Spacer()
+                Button {
+                    showInspector.toggle()
+                } label: {
+                    Label(
+                        showInspector ? "Hide Inspector" : "Show Inspector",
+                        systemImage: "sidebar.trailing"
+                    )
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .help(showInspector ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
+            }
         }
         .onChange(of: sidebarFilter) { _, _ in
             openedGroupID = nil
@@ -524,14 +554,6 @@ struct ContentView: View {
             if let gid = selectedGroupID, projection.groupByID[gid] == nil {
                 selectedGroupID = nil
             }
-        }
-        .searchable(text: $searchText, placement: .toolbar, prompt: "Search STL, 3MF, tags, designer, source...")
-        .toolbar {
-            toolbarContent
-        }
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .sheet(isPresented: $showSlicerSettings) {
-            SlicerSettingsView(slicerService: slicerService)
         }
         .sheet(isPresented: $showAICategorizeSheet) {
             AICategorizeSheetView(
@@ -814,6 +836,53 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Dynamic Window Title & Subtitle
+
+    private func navigationTitleText(activeOpenedGroup: ModelGroup?) -> String {
+        if let opened = activeOpenedGroup {
+            return opened.title
+        }
+        switch sidebarFilter ?? .all {
+        case .all:
+            return "All 3D Files"
+        case .favorites:
+            return "Favorites"
+        case .uncategorized:
+            return "Uncategorized"
+        case .recentlySliced:
+            return "Recently Sliced"
+        case .format(let fmt):
+            return fmt.displayName
+        case .status(let status):
+            return status.label
+        case .category(let catID):
+            return categories.first(where: { $0.id == catID })?.name ?? "Category"
+        case .folder(let folderPath):
+            return watchedFolders.first(where: { $0.path == folderPath })?.displayName
+                ?? URL(fileURLWithPath: folderPath).lastPathComponent
+        case .tag(let tag):
+            return tag
+        }
+    }
+
+    private func navigationSubtitleText(
+        displayedItems: [PrintFileItem],
+        browserEntries: [BrowserEntry],
+        activeOpenedGroup: ModelGroup?
+    ) -> Text {
+        if let opened = activeOpenedGroup {
+            return Text("^[\(opened.items.count) part](inflect: true)")
+        }
+        let groupCount = browserEntries.reduce(0) { count, entry in
+            if case .group = entry { return count + 1 }
+            return count
+        }
+        if groupRelatedModels && groupCount > 0 {
+            return Text("^[\(browserEntries.count) group](inflect: true) (^[\(displayedItems.count) file](inflect: true))")
+        }
+        return Text("^[\(displayedItems.count) file](inflect: true)")
+    }
+
     // MARK: - Center Browser View
 
     private func centerBrowserView(
@@ -854,88 +923,19 @@ struct ContentView: View {
                 Divider()
             }
 
-            // Sub-header bar
-            HStack(spacing: 12) {
-                if let opened = activeOpenedGroup {
-                    Text("^[\(opened.items.count) part](inflect: true) in \(opened.title)")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if groupRelatedModels && groupCount > 0 {
-                    Text("^[\(browserEntries.count) group](inflect: true) (^[\(displayedItems.count) file](inflect: true))")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text("^[\(displayedItems.count) file](inflect: true)")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-
-                if !allItems.isEmpty {
-                    Button {
-                        showAICategorizeSheet = true
-                    } label: {
-                        Label("AI Auto-Categorize", systemImage: "wand.and.stars")
-                    }
-                    .controlSize(.small)
-                    .help("Categorize 3D models visually using a local Vision-Language Model (Ollama, LM Studio, or MLX-VLM)")
-                }
-
-                Spacer()
-
-                Toggle(isOn: $groupRelatedModels) {
-                    Label("Group", systemImage: "square.stack.3d.up")
-                }
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .help(
-                    groupRelatedModels
-                        ? "Grouping related multi-part models (click for flat list)"
-                        : "Showing all files individually (click to group related multi-part models)"
-                )
-
-                Picker("Sort", selection: $sortOrder) {
-                    ForEach(BrowserSortOrder.allCases) { order in
-                        Text(order.rawValue).tag(order)
-                    }
-                }
-                .pickerStyle(.menu)
-                .frame(width: 155)
-                .controlSize(.small)
-
-                Picker("View", selection: $viewMode) {
-                    Image(systemName: "square.grid.2x2")
-                        .help("Grid View")
-                        .tag(BrowserViewMode.grid)
-                    Image(systemName: "list.bullet")
-                        .help("Table View")
-                        .tag(BrowserViewMode.table)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 68)
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color(nsColor: .windowBackgroundColor))
-
             // Drilled-in Multi-Part Group Breadcrumb Bar
             if let opened = activeOpenedGroup {
-                Divider()
                 groupDrillInBar(group: opened, defaultSlicerName: defaultSlicerName)
+                Divider()
             }
 
             // Multi-select Batch Action Bar (only shown when 2+ currently visible items are selected)
             let visibleScopeItems = activeOpenedGroup?.items ?? displayedItems
             let visibleSelectedItems = visibleScopeItems.filter { selectedItemPaths.contains($0.filePath) }
             if visibleSelectedItems.count > 1 {
-                Divider()
                 batchActionBar(batchItems: visibleSelectedItems)
+                Divider()
             }
-
-            Divider()
 
             // Main Grid or Table
             if displayedItems.isEmpty {
@@ -1609,12 +1609,12 @@ struct ContentView: View {
     }
 
     private func handleDeleteSelectedCommand() {
-        guard !isDeletingModels,
+        guard controlActiveState == .key,
+              !isDeletingModels,
               pendingDeletion == nil,
               deletionErrorMessage == nil,
               !showClearMetadataConfirmation,
               !showCategorySheet,
-              !showSlicerSettings,
               !showAICategorizeSheet,
               expandedPreviewItem == nil else {
             return
@@ -1748,6 +1748,44 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            Picker("View Mode", selection: $viewMode) {
+                Label("Grid View", systemImage: "square.grid.2x2")
+                    .tag(BrowserViewMode.grid)
+                Label("Table View", systemImage: "list.bullet")
+                    .tag(BrowserViewMode.table)
+            }
+            .pickerStyle(.segmented)
+            .help("Switch between Grid and Table view")
+
+            Toggle(isOn: $groupRelatedModels) {
+                Label("Group Models", systemImage: "square.stack.3d.up")
+            }
+            .help(
+                groupRelatedModels
+                    ? "Grouping related multi-part models (click for flat list)"
+                    : "Showing all files individually (click to group related multi-part models)"
+            )
+
+            Menu {
+                Picker("Sort By", selection: $sortOrder) {
+                    ForEach(BrowserSortOrder.allCases) { order in
+                        Text(order.rawValue).tag(order)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label("Sort", systemImage: "arrow.up.arrow.down")
+            }
+            .help("Sort By: \(sortOrder.rawValue)")
+
+            Button {
+                showAICategorizeSheet = true
+            } label: {
+                Label("AI Auto-Categorize", systemImage: "wand.and.stars")
+            }
+            .disabled(allItems.isEmpty)
+            .help("Categorize 3D models visually using a local Vision-Language Model (Ollama, LM Studio, or MLX-VLM)")
+
             ScanToolbarButton(scanner: scanner) {
                 Task {
                     await scanner.performFullScan(context: modelContext, includeSpotlight: true)
@@ -1760,6 +1798,13 @@ struct ContentView: View {
                 Label("Import", systemImage: "plus.rectangle.on.folder")
             }
             .help("Import 3D model files or folders")
+
+            Button {
+                openSettings()
+            } label: {
+                Label("Slicer Settings", systemImage: "printer")
+            }
+            .help("Configure Bambu Studio, OrcaSlicer, PrusaSlicer, Cura, and CLI hooks (⌘,)")
 
             Menu {
                 Button {
@@ -1820,28 +1865,13 @@ struct ContentView: View {
                 Button(role: .destructive) {
                     showClearMetadataConfirmation = true
                 } label: {
-                    Label("Clear All Categories, Tags & Notes...", systemImage: "trash")
+                    Label("Clear All Categories, Tags & Notes…", systemImage: "trash")
                 }
                 .disabled(allItems.isEmpty && categories.isEmpty)
             } label: {
                 Label("Library Tools", systemImage: "ellipsis.circle")
             }
             .help("Sample Models & Library Maintenance")
-
-            Button {
-                showSlicerSettings = true
-            } label: {
-                Label("Slicer Hooks", systemImage: "printer.fill")
-            }
-            .help("Configure Bambu Studio, OrcaSlicer, PrusaSlicer, Cura, and CLI hooks")
-
-            Button {
-                showInspector.toggle()
-            } label: {
-                Label("Toggle Inspector", systemImage: "sidebar.trailing")
-            }
-            .keyboardShortcut("i", modifiers: [.command, .option])
-            .help("Show or Hide Inspector (⌥⌘I)")
         }
     }
 
