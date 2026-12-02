@@ -65,43 +65,8 @@ struct PrintVaultApp: App {
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified)
         .commands {
-            CommandGroup(replacing: .appInfo) {
-                Button("About PrintVault") {
-                    openWindow(id: "about")
-                }
-            }
-
-            CommandGroup(replacing: .saveItem) {}
-
-            CommandGroup(after: .newItem) {
-                Button("Import 3D Files or Folder...") {
-                    NotificationCenter.default.post(name: .printVaultImportFiles, object: nil)
-                }
-                .keyboardShortcut("i", modifiers: [.command])
-
-                Button("Scan Watched Folders & Spotlight") {
-                    NotificationCenter.default.post(name: .printVaultScanFiles, object: nil)
-                }
-                .keyboardShortcut("r", modifiers: [.command])
-            }
-
-            CommandMenu("Model") {
-                Button("Send Selected to Default Slicer") {
-                    NotificationCenter.default.post(name: .printVaultSendSelectedToSlicer, object: nil)
-                }
-                .keyboardShortcut(.return, modifiers: [.command])
-
-                Button("Expand 3D Preview") {
-                    NotificationCenter.default.post(name: .printVaultExpandPreview, object: nil)
-                }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
-
-                Divider()
-
-                Button("Delete Selected...") {
-                    NotificationCenter.default.post(name: .printVaultDeleteSelected, object: nil)
-                }
-                .keyboardShortcut(.delete, modifiers: [.command])
+            PrintVaultCommands {
+                openWindow(id: "about")
             }
         }
 

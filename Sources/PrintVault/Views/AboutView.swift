@@ -356,11 +356,19 @@ struct AboutView: View {
                     VStack(spacing: 0) {
                         ShortcutRow(action: "Send Selected Model(s) to Default Slicer", keys: ["⌘", "↩"])
                         Divider().padding(.vertical, 6)
+                        ShortcutRow(action: "Expand / Close 3D Preview", keys: ["Space"])
+                        Divider().padding(.vertical, 6)
+                        ShortcutRow(action: "Expand 3D Preview (Menu)", keys: ["⌘", "Y"])
+                        Divider().padding(.vertical, 6)
+                        ShortcutRow(action: "View as Grid / Table", keys: ["⌘", "1 / 2"])
+                        Divider().padding(.vertical, 6)
+                        ShortcutRow(action: "Show or Hide Inspector", keys: ["⌥", "⌘", "I"])
+                        Divider().padding(.vertical, 6)
                         ShortcutRow(action: "Scan Watched Folders & Spotlight", keys: ["⌘", "R"])
                         Divider().padding(.vertical, 6)
-                        ShortcutRow(action: "Import 3D Files or Folder", keys: ["⌘", "I"])
+                        ShortcutRow(action: "Import 3D Files or Folder", keys: ["⇧", "⌘", "I"])
                         Divider().padding(.vertical, 6)
-                        ShortcutRow(action: "Expand Interactive 3D Preview", keys: ["⇧", "⌘", "P"])
+                        ShortcutRow(action: "Delete Selected Model(s)", keys: ["⌘", "⌫"])
                         Divider().padding(.vertical, 6)
                         ShortcutRow(action: "Slicer Integrations & Hooks Settings", keys: ["⌘", ","])
                     }
@@ -372,15 +380,17 @@ struct AboutView: View {
 
                 GroupBox {
                     VStack(spacing: 0) {
+                        ControlRow(gesture: "Arrow Keys / ⇧ + Arrows", description: "Navigate models and extend range selection")
+                        Divider().padding(.vertical, 6)
                         ControlRow(gesture: "Left-Click + Drag", description: "Orbit camera around the 3D model")
                         Divider().padding(.vertical, 6)
                         ControlRow(gesture: "Right-Click or ⌥ + Left-Drag", description: "Pan / move model 1:1 with cursor")
                         Divider().padding(.vertical, 6)
                         ControlRow(gesture: "Scroll Wheel or Pinch", description: "Smooth zoom in and out")
                         Divider().padding(.vertical, 6)
-                        ControlRow(gesture: "Double-Click Model Card", description: "Open expanded 3D preview sheet")
+                        ControlRow(gesture: "Double-Click or ↩", description: "Open multi-part group or expanded 3D preview")
                         Divider().padding(.vertical, 6)
-                        ControlRow(gesture: "⌘-Click Cards or Rows", description: "Multi-select for batch categorize or slice")
+                        ControlRow(gesture: "⌘-Click / ⇧-Click / ⌘A", description: "Toggle, range-select, or select all models")
                     }
                     .padding(6)
                 } label: {

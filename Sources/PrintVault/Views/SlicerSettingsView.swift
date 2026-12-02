@@ -287,13 +287,14 @@ struct SlicerSettingsView: View {
             HStack {
                 TextField("Application or Executable Path (e.g. /Applications/CHITUBOX.app)", text: $newSlicerPath)
                     .textFieldStyle(.roundedBorder)
-                Button("Browse...") {
+                Button("Browse…") {
                     let panel = NSOpenPanel()
                     panel.canChooseFiles = true
                     panel.canChooseDirectories = false
                     panel.allowsMultipleSelection = false
                     panel.directoryURL = URL(fileURLWithPath: "/Applications")
-                    if panel.runModal() == .OK, let url = panel.url {
+                    WindowOpenPanel.present(panel) { urls in
+                        guard let url = urls.first else { return }
                         newSlicerPath = url.path
                         if newSlicerName.isEmpty {
                             newSlicerName = url.deletingPathExtension().lastPathComponent
@@ -314,6 +315,8 @@ struct SlicerSettingsView: View {
                 Button("Cancel") {
                     showAddCustomSheet = false
                 }
+                .keyboardShortcut(.cancelAction)
+
                 Button("Add Slicer") {
                     guard !newSlicerName.isEmpty, !newSlicerPath.isEmpty else { return }
                     slicerService.addCustomProfile(
@@ -329,6 +332,7 @@ struct SlicerSettingsView: View {
                     showAddCustomSheet = false
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
                 .disabled(newSlicerName.isEmpty || newSlicerPath.isEmpty)
             }
         }
@@ -396,12 +400,13 @@ private struct SlicerProfileRow: View {
                             .onChange(of: profile.appPath) { _, _ in
                                 onPathChanged(profile)
                             }
-                        Button("Locate...") {
+                        Button("Locate…") {
                             let panel = NSOpenPanel()
                             panel.canChooseFiles = true
                             panel.canChooseDirectories = false
                             panel.directoryURL = URL(fileURLWithPath: "/Applications")
-                            if panel.runModal() == .OK, let url = panel.url {
+                            WindowOpenPanel.present(panel) { urls in
+                                guard let url = urls.first else { return }
                                 profile.appPath = url.path
                             }
                         }

@@ -37,6 +37,7 @@
 		F30716722C6949DBF72525E1 /* ThumbnailService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD74AE747DFFA76BC68DA8D6 /* ThumbnailService.swift */; };
 		F3106F41368E8D995C7DFAA6 /* InspectorProvenanceSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 161A254F7AEDE0628610EF08 /* InspectorProvenanceSectionView.swift */; };
 		F9492E051030956416C6DD0E /* SlicerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A10ED1CCCA650CDD5847B9 /* SlicerService.swift */; };
+		FA5214EC6AFF663E25E5DA10 /* PrintVaultCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EC979F365014A5A66CFE13D /* PrintVaultCommands.swift */; };
 		FF1C614218EED79C571BE4A5 /* AICategorizeSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D73C981760C3958376CB092 /* AICategorizeSheetView.swift */; };
 /* End PBXBuildFile section */
 
@@ -57,6 +58,7 @@
 		1B44B258A71F1F98676063E4 /* InspectorProvenanceFieldsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorProvenanceFieldsView.swift; sourceTree = "<group>"; };
 		2586BFA03F150047F77A00EF /* BrowserSelectionSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSelectionSupport.swift; sourceTree = "<group>"; };
 		2D73C981760C3958376CB092 /* AICategorizeSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AICategorizeSheetView.swift; sourceTree = "<group>"; };
+		3EC979F365014A5A66CFE13D /* PrintVaultCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintVaultCommands.swift; sourceTree = "<group>"; };
 		43AEBCF925566A2365170EFC /* PrintVaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintVaultTests.swift; sourceTree = "<group>"; };
 		488EBDC15A113548C5DE6536 /* ModelDeletionResult.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDeletionResult.swift; sourceTree = "<group>"; };
 		4AA6BBD9A24062379E7F052A /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -138,6 +140,7 @@
 				F64B7F020685B89C219EECC2 /* Info.plist */,
 				A303E50FD5D89D8C6CDF1D05 /* PrintVault.entitlements */,
 				DF7403208CB6A5511BF0E496 /* PrintVaultApp.swift */,
+				3EC979F365014A5A66CFE13D /* PrintVaultCommands.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -311,6 +314,7 @@
 				910A21828FCD54A1497B35DE /* Preview3DView.swift in Sources */,
 				DF5E5EFF1010477C8CDB0F8E /* PrintModels.swift in Sources */,
 				4FF2AD5C58FFDC96A7F5FC91 /* PrintVaultApp.swift in Sources */,
+				FA5214EC6AFF663E25E5DA10 /* PrintVaultCommands.swift in Sources */,
 				C87A49778298A15BE2A79794 /* SampleMeshGenerator.swift in Sources */,
 				BB4A25B94C9F70AF9D492040 /* SingleInstanceGuard.swift in Sources */,
 				F9492E051030956416C6DD0E /* SlicerService.swift in Sources */,

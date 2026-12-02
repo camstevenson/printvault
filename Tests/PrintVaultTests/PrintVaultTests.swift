@@ -1725,4 +1725,48 @@ struct PrintVaultTests {
 
         window.close()
     }
+
+    @Test("MainWindowCommandState validates menu actions and formats dynamic labels for single, multi-select, group, and modal states")
+    func mainWindowCommandValidationAndLabels() {
+        // 1. Nothing selected disables selection-dependent commands
+        var state = MainWindowCommandState(defaultSlicerName: "UltiMaker Cura")
+        #expect(state.canSendToSlicer == false)
+        #expect(state.canDeleteSelected == false)
+        #expect(state.canOpenPreview == false)
+        #expect(state.canRunAICategorize == false)
+        #expect(state.inspectorToggleMenuTitle == "Hide Inspector")
+
+        // 2. Single item selected enables actions with standard singular copy
+        state.hasItems = true
+        state.selectedItemCount = 1
+        state.canExpandPreview = true
+        #expect(state.canSendToSlicer == true)
+        #expect(state.canDeleteSelected == true)
+        #expect(state.canOpenPreview == true)
+        #expect(state.canRunAICategorize == true)
+        #expect(state.sendToSlicerMenuTitle == "Send Selected to UltiMaker Cura")
+        #expect(state.deleteMenuTitle == "Delete Selected…")
+
+        // 3. Multi-selection updates labels with count
+        state.selectedItemCount = 4
+        #expect(state.sendToSlicerMenuTitle == "Send 4 Models to UltiMaker Cura")
+        #expect(state.deleteMenuTitle == "Delete 4 Models…")
+
+        // 4. Group selection updates labels for group parts
+        state.selectedItemCount = 1
+        state.selectedGroupPartCount = 13
+        #expect(state.sendToSlicerMenuTitle == "Send All 13 Parts to UltiMaker Cura")
+        #expect(state.deleteMenuTitle == "Delete Group (13 Models)…")
+
+        // 5. Active modal disables destructive/model menu actions
+        state.hasActiveModal = true
+        #expect(state.canSendToSlicer == false)
+        #expect(state.canDeleteSelected == false)
+        #expect(state.canOpenPreview == false)
+        #expect(state.canRunAICategorize == false)
+
+        // 6. Inspector hidden updates View menu title
+        state.showInspector = false
+        #expect(state.inspectorToggleMenuTitle == "Show Inspector")
+    }
 }

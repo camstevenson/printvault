@@ -4,16 +4,6 @@ import AppKit
 import UniformTypeIdentifiers
 import Observation
 
-// MARK: - App Command Notifications
-
-extension Notification.Name {
-    static let printVaultScanFiles = Notification.Name("PrintVault.ScanFiles")
-    static let printVaultImportFiles = Notification.Name("PrintVault.ImportFiles")
-    static let printVaultSendSelectedToSlicer = Notification.Name("PrintVault.SendSelectedToSlicer")
-    static let printVaultExpandPreview = Notification.Name("PrintVault.ExpandPreview")
-    static let printVaultDeleteSelected = Notification.Name("PrintVault.DeleteSelected")
-}
-
 // MARK: - Sidebar Navigation Selection
 
 enum SidebarFilter: Hashable {
@@ -82,6 +72,7 @@ struct ContentView: View {
     @State private var gridScrollMetrics = GridScrollMetrics()
     @State private var isBrowserFocused: Bool = false
     @State private var browserFocusController = BrowserFocusController()
+    @State private var commandController = MainWindowCommandController()
     @State private var searchText: String = ""
     @State private var sortOrder: BrowserSortOrder = .dateModified
     @State private var viewMode: BrowserViewMode = .grid
@@ -447,6 +438,32 @@ struct ContentView: View {
         let visibleScopeItems = activeOpenedGroup?.items ?? displayedItems
         let activeItem = resolveSelectedItem(in: visibleScopeItems)
         let activeItemGroup = activeItem.flatMap { projection.groupByItemPath[$0.filePath] }
+        let selectedVisibleItems = resolveSelectedItems(in: visibleScopeItems)
+        let activeSelectedGroup: ModelGroup? = if activeOpenedGroup == nil, let gid = selectedGroupID {
+            projection.groupByID[gid]
+        } else {
+            nil
+        }
+        let hasActiveModal = showAICategorizeSheet
+            || showCategorySheet
+            || showClearMetadataConfirmation
+            || pendingDeletion != nil
+            || deletionErrorMessage != nil
+            || expandedPreviewItem != nil
+        let commandState = MainWindowCommandState(
+            viewMode: viewMode,
+            sortOrder: sortOrder,
+            groupRelatedModels: groupRelatedModels,
+            showInspector: showInspector,
+            isScanning: scanner.isBusy,
+            hasItems: !allItems.isEmpty,
+            hasActiveModal: hasActiveModal,
+            canGoBackFromGroup: activeOpenedGroup != nil,
+            selectedItemCount: selectedVisibleItems.count,
+            selectedGroupPartCount: activeSelectedGroup?.items.count,
+            canExpandPreview: activeItem != nil,
+            defaultSlicerName: slicerService.defaultProfile.name
+        )
 
         NavigationSplitView {
             LibrarySidebarView(
@@ -586,7 +603,6 @@ struct ContentView: View {
                         systemImage: "sidebar.trailing"
                     )
                 }
-                .keyboardShortcut("i", modifiers: [.command, .option])
                 .help(showInspector ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
             }
         }
@@ -677,30 +693,9 @@ struct ContentView: View {
         } message: { message in
             Text(message)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .printVaultScanFiles)) { _ in
-            Task {
-                await scanner.performFullScan(context: modelContext, includeSpotlight: true)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .printVaultImportFiles)) { _ in
-            promptImportFilesOrFolders()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .printVaultSendSelectedToSlicer)) { _ in
-            let currentScope = openedGroupID.flatMap { projection.groupByID[$0]?.items } ?? projection.displayedItems
-            let items = resolveSelectedItems(in: currentScope)
-            guard !items.isEmpty else { return }
-            Task {
-                _ = await slicerService.sendToSlicer(items: items)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .printVaultExpandPreview)) { _ in
-            let currentScope = openedGroupID.flatMap { projection.groupByID[$0]?.items } ?? projection.displayedItems
-            if let active = resolveSelectedItem(in: currentScope) {
-                expandedPreviewItem = active
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .printVaultDeleteSelected)) { _ in
-            handleDeleteSelectedCommand()
+        .focusedSceneValue(\.printVaultCommands, commandController)
+        .onChange(of: commandState, initial: true) { _, newState in
+            syncCommandController(with: newState)
         }
         .task {
             await bootstrapInitialDataAndScan()
@@ -1199,11 +1194,11 @@ struct ContentView: View {
         HStack(spacing: 10) {
             Button {
                 openedGroupID = nil
+                syncTableSelectionFromBrowser()
             } label: {
                 Label("Back", systemImage: "chevron.left")
             }
             .controlSize(.small)
-            .keyboardShortcut("[", modifiers: .command)
             .help("Return to model library (⌘[)")
 
             Image(systemName: group.reason == .projectFolder ? "folder.fill" : "square.stack.3d.up.fill")
@@ -2346,6 +2341,8 @@ struct ContentView: View {
                 Button("Cancel") {
                     showCategorySheet = false
                 }
+                .keyboardShortcut(.cancelAction)
+
                 Button(editingCategory == nil ? "Create" : "Save") {
                     let trimmed = categoryNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
@@ -2366,6 +2363,7 @@ struct ContentView: View {
                     showCategorySheet = false
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
                 .disabled(categoryNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -2441,13 +2439,72 @@ struct ContentView: View {
         }
     }
 
+    private func syncCommandController(with newState: MainWindowCommandState) {
+        if commandController.state != newState {
+            commandController.state = newState
+        }
+        commandController.onImportFiles = { promptImportFilesOrFolders() }
+        commandController.onAddWatchedFolder = { promptAddWatchedFolder() }
+        commandController.onScanFiles = {
+            Task {
+                await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+            }
+        }
+        commandController.onSetViewMode = { mode in
+            viewMode = mode
+        }
+        commandController.onSetSortOrder = { order in
+            sortOrder = order
+        }
+        commandController.onSetGroupRelatedModels = { grouped in
+            groupRelatedModels = grouped
+        }
+        commandController.onToggleInspector = {
+            showInspector.toggle()
+        }
+        commandController.onGoBackFromGroup = {
+            openedGroupID = nil
+            syncTableSelectionFromBrowser()
+        }
+        commandController.onSendSelectedToSlicer = {
+            if openedGroupID == nil,
+               let gid = selectedGroupID,
+               let group = projection.groupByID[gid] {
+                Task {
+                    _ = await slicerService.sendToSlicer(items: group.items)
+                }
+                return
+            }
+            let currentScope = openedGroupID.flatMap { projection.groupByID[$0]?.items } ?? projection.displayedItems
+            let items = resolveSelectedItems(in: currentScope)
+            guard !items.isEmpty else { return }
+            Task {
+                _ = await slicerService.sendToSlicer(items: items)
+            }
+        }
+        commandController.onExpandPreview = {
+            let currentScope = openedGroupID.flatMap { projection.groupByID[$0]?.items } ?? projection.displayedItems
+            if let active = resolveSelectedItem(in: currentScope) {
+                expandedPreviewItem = active
+            }
+        }
+        commandController.onOpenAICategorize = {
+            guard !allItems.isEmpty else { return }
+            showAICategorizeSheet = true
+        }
+        commandController.onDeleteSelected = {
+            handleDeleteSelectedCommand()
+        }
+    }
+
     private func promptAddWatchedFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Watch Folder"
-        if panel.runModal() == .OK, let url = panel.url {
+        WindowOpenPanel.present(panel) { urls in
+            guard let url = urls.first else { return }
             if !watchedFolders.contains(where: { $0.path == url.path }) {
                 let wf = WatchedFolder(path: url.path)
                 modelContext.insert(wf)
@@ -2466,8 +2523,8 @@ struct ContentView: View {
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
         panel.prompt = "Import 3D Files"
-        if panel.runModal() == .OK {
-            let urls = panel.urls
+        WindowOpenPanel.present(panel) { urls in
+            guard !urls.isEmpty else { return }
             Task {
                 _ = await scanner.importURLs(urls, into: modelContext)
             }
