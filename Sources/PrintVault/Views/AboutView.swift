@@ -364,6 +364,8 @@ struct AboutView: View {
                         Divider().padding(.vertical, 6)
                         ShortcutRow(action: "Show or Hide Inspector", keys: ["⌥", "⌘", "I"])
                         Divider().padding(.vertical, 6)
+                        ShortcutRow(action: "Search Library", keys: ["⌘", "F"])
+                        Divider().padding(.vertical, 6)
                         ShortcutRow(action: "Scan Watched Folders & Spotlight", keys: ["⌘", "R"])
                         Divider().padding(.vertical, 6)
                         ShortcutRow(action: "Import 3D Files or Folder", keys: ["⇧", "⌘", "I"])

@@ -69,6 +69,7 @@ final class MainWindowCommandController {
     @ObservationIgnored var onImportFiles: () -> Void = {}
     @ObservationIgnored var onAddWatchedFolder: () -> Void = {}
     @ObservationIgnored var onScanFiles: () -> Void = {}
+    @ObservationIgnored var onFocusSearch: () -> Void = {}
     @ObservationIgnored var onSetViewMode: (BrowserViewMode) -> Void = { _ in }
     @ObservationIgnored var onSetSortOrder: (BrowserSortOrder) -> Void = { _ in }
     @ObservationIgnored var onSetGroupRelatedModels: (Bool) -> Void = { _ in }
@@ -82,6 +83,7 @@ final class MainWindowCommandController {
     func importFiles() { onImportFiles() }
     func addWatchedFolder() { onAddWatchedFolder() }
     func scanFiles() { onScanFiles() }
+    func focusSearch() { onFocusSearch() }
     func setViewMode(_ mode: BrowserViewMode) { onSetViewMode(mode) }
     func setSortOrder(_ order: BrowserSortOrder) { onSetSortOrder(order) }
     func toggleGroupRelatedModels() { onSetGroupRelatedModels(!state.groupRelatedModels) }
@@ -131,6 +133,15 @@ struct PrintVaultCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: [.command])
             .disabled(commands == nil || commands?.state.isScanning == true)
+        }
+
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("Find…") {
+                commands?.focusSearch()
+            }
+            .keyboardShortcut("f", modifiers: [.command])
+            .disabled(commands == nil || commands?.state.hasActiveModal == true)
         }
 
         CommandGroup(before: .sidebar) {

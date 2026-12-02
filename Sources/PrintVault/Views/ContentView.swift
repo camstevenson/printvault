@@ -75,6 +75,7 @@ struct ContentView: View {
     @State private var gridScrollMetrics = GridScrollMetrics()
     @State private var isBrowserFocused: Bool = false
     @State private var browserFocusController = BrowserFocusController()
+    @State private var searchFocusController = ToolbarSearchFocusController()
     @State private var commandController = MainWindowCommandController()
     @State private var searchText: String = ""
     @State private var sortOrder: BrowserSortOrder = .dateModified
@@ -546,13 +547,8 @@ struct ContentView: View {
                     activeOpenedGroup: activeOpenedGroup
                 )
             )
-            .searchable(
-                text: $searchText,
-                placement: .toolbarPrincipal,
-                prompt: "Search STL, 3MF, tags, designer, source…"
-            )
             .toolbar {
-                toolbarContent
+                toolbarContent(activeOpenedGroup: activeOpenedGroup)
             }
         }
         .inspector(isPresented: $showInspector) {
@@ -578,8 +574,9 @@ struct ContentView: View {
                                 )
                             )
                         },
-                        onOpenGroup: activeItemGroup.map { group in
-                            {
+                        onOpenGroup: activeItemGroup.flatMap { group in
+                            guard openedGroupID != group.id else { return nil }
+                            return {
                                 openGroup(group)
                             }
                         },
@@ -946,7 +943,7 @@ struct ContentView: View {
         activeOpenedGroup: ModelGroup?
     ) -> Text {
         if let opened = activeOpenedGroup {
-            return Text("^[\(opened.items.count) part](inflect: true)")
+            return Text("^[\(opened.items.count) part](inflect: true) • \(opened.reason.rawValue) • \(opened.formattedTotalFileSize)")
         }
         let groupCount = browserEntries.reduce(0) { count, entry in
             if case .group = entry { return count + 1 }
@@ -995,12 +992,6 @@ struct ContentView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.16))
-                Divider()
-            }
-
-            // Drilled-in Multi-Part Group Breadcrumb Bar
-            if let opened = activeOpenedGroup {
-                groupDrillInBar(group: opened, defaultSlicerName: defaultSlicerName)
                 Divider()
             }
 
@@ -1193,74 +1184,6 @@ struct ContentView: View {
         }
     }
 
-    private func groupDrillInBar(group: ModelGroup, defaultSlicerName: String) -> some View {
-        HStack(spacing: 10) {
-            Button {
-                openedGroupID = nil
-                syncTableSelectionFromBrowser()
-            } label: {
-                Label("Back", systemImage: "chevron.left")
-            }
-            .controlSize(.small)
-            .help("Return to model library (⌘[)")
-
-            Image(systemName: group.reason == .projectFolder ? "folder.fill" : "square.stack.3d.up.fill")
-                .font(.caption)
-                .foregroundStyle(Color.accentColor)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(group.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text("\(group.items.count) parts • \(group.reason.rawValue) • \(group.formattedTotalFileSize)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Menu {
-                Button("Uncategorized") {
-                    for item in group.items { item.category = nil }
-                    try? modelContext.save()
-                }
-                Divider()
-                ForEach(categories) { category in
-                    Button {
-                        for item in group.items { item.category = category }
-                        try? modelContext.save()
-                    } label: {
-                        Label(category.name, systemImage: category.iconName)
-                    }
-                }
-            } label: {
-                Label("Categorize All", systemImage: "folder")
-            }
-            .controlSize(.small)
-
-            Button {
-                Task {
-                    _ = await slicerService.sendToSlicer(items: group.items)
-                }
-            } label: {
-                Label("Send All \(group.items.count) to \(defaultSlicerName)", systemImage: "paperplane.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-
-            Button(role: .destructive) {
-                requestDeletion(.group(group))
-            } label: {
-                Label("Delete Group...", systemImage: "trash")
-            }
-            .controlSize(.small)
-            .help("Delete all \(group.items.count) models in \(group.title)...")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Color.accentColor.opacity(0.07))
-    }
-
     private func batchActionBar(batchItems: [PrintFileItem]) -> some View {
         HStack(spacing: 10) {
             Text("\(batchItems.count) selected")
@@ -1295,6 +1218,7 @@ struct ContentView: View {
                 Label("Categorize", systemImage: "folder")
             }
             .controlSize(.small)
+            .fixedSize()
 
             Menu {
                 ForEach(PrintStatus.allCases) { status in
@@ -1309,14 +1233,15 @@ struct ContentView: View {
                 Label("Status", systemImage: "flag")
             }
             .controlSize(.small)
+            .fixedSize()
 
             Button(role: .destructive) {
                 requestDeletion(.items(batchItems))
             } label: {
-                Label("Delete...", systemImage: "trash")
+                Label("Delete…", systemImage: "trash")
             }
             .controlSize(.small)
-            .help("Delete \(batchItems.count) selected models...")
+            .help("Delete \(batchItems.count) selected models…")
 
             Spacer()
 
@@ -2141,7 +2066,20 @@ struct ContentView: View {
     // MARK: - Toolbar
 
     @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
+    private func toolbarContent(activeOpenedGroup: ModelGroup?) -> some ToolbarContent {
+        if activeOpenedGroup != nil {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    openedGroupID = nil
+                    syncTableSelectionFromBrowser()
+                } label: {
+                    Label("Back to Library", systemImage: "chevron.left")
+                }
+                .help("Back to Library (⌘[)")
+            }
+        }
+
+        // Cluster 1: Display, Grouping & Sort
         ToolbarItemGroup(placement: .primaryAction) {
             Picker("View Mode", selection: $viewMode) {
                 Label("Grid View", systemImage: "square.grid.2x2")
@@ -2150,36 +2088,90 @@ struct ContentView: View {
                     .tag(BrowserViewMode.table)
             }
             .pickerStyle(.segmented)
-            .help("Switch between Grid and Table view")
+            .help("Switch between Grid and Table view (⌘1 / ⌘2)")
 
-            Toggle(isOn: $groupRelatedModels) {
-                Label("Group Models", systemImage: "square.stack.3d.up")
+            if let opened = activeOpenedGroup {
+                Menu {
+                    Button {
+                        Task {
+                            _ = await slicerService.sendToSlicer(items: opened.items)
+                        }
+                    } label: {
+                        Label(
+                            "Send All \(opened.items.count) to \(slicerService.defaultProfile.name)",
+                            systemImage: "paperplane.fill"
+                        )
+                    }
+
+                    Menu("Categorize All \(opened.items.count)") {
+                        Button("Uncategorized") {
+                            for item in opened.items { item.category = nil }
+                            try? modelContext.save()
+                        }
+                        Divider()
+                        ForEach(categories) { category in
+                            Button {
+                                for item in opened.items { item.category = category }
+                                try? modelContext.save()
+                            } label: {
+                                Label(category.name, systemImage: category.iconName)
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        let folderURL = opened.primaryItem.fileURL.deletingLastPathComponent()
+                        NSWorkspace.shared.open(folderURL)
+                    } label: {
+                        Label("Reveal Folder in Finder", systemImage: "folder")
+                    }
+
+                    Divider()
+
+                    Button(role: .destructive) {
+                        requestDeletion(.group(opened))
+                    } label: {
+                        Label("Delete Group (^[\(opened.items.count) Model](inflect: true))…", systemImage: "trash")
+                    }
+                } label: {
+                    Label("Group Actions", systemImage: "square.stack.3d.up")
+                }
+                .help("Actions for all \(opened.items.count) parts in \(opened.title)")
             }
-            .help(
-                groupRelatedModels
-                    ? "Grouping related multi-part models (click for flat list)"
-                    : "Showing all files individually (click to group related multi-part models)"
-            )
 
             Menu {
-                Picker("Sort By", selection: $sortOrder) {
-                    ForEach(BrowserSortOrder.allCases) { order in
-                        Text(order.rawValue).tag(order)
+                Section("Sort By") {
+                    Picker("Sort By", selection: $sortOrder) {
+                        ForEach(BrowserSortOrder.allCases) { order in
+                            Text(order.rawValue).tag(order)
+                        }
                     }
+                    .pickerStyle(.inline)
                 }
-                .pickerStyle(.inline)
+
+                if activeOpenedGroup == nil {
+                    Divider()
+                    Toggle("Group Related Models", isOn: $groupRelatedModels)
+                }
             } label: {
-                Label("Sort", systemImage: "arrow.up.arrow.down")
+                Label("Sort & Group", systemImage: "arrow.up.arrow.down")
             }
             .help("Sort By: \(sortOrder.rawValue)")
+        }
 
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        // Cluster 2: Library Actions & Maintenance
+        ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 showAICategorizeSheet = true
             } label: {
                 Label("AI Auto-Categorize", systemImage: "wand.and.stars")
             }
             .disabled(allItems.isEmpty)
-            .help("Categorize 3D models visually using a local Vision-Language Model (Ollama, LM Studio, or MLX-VLM)")
+            .help("Categorize 3D models visually using a local Vision-Language Model")
 
             ScanToolbarButton(scanner: scanner) {
                 Task {
@@ -2187,21 +2179,21 @@ struct ContentView: View {
                 }
             }
 
-            Button {
-                promptImportFilesOrFolders()
-            } label: {
-                Label("Import", systemImage: "plus.rectangle.on.folder")
-            }
-            .help("Import 3D model files or folders")
-
-            Button {
-                openSettings()
-            } label: {
-                Label("Slicer Settings", systemImage: "printer")
-            }
-            .help("Configure Bambu Studio, OrcaSlicer, PrusaSlicer, Cura, and CLI hooks (⌘,)")
-
             Menu {
+                Button {
+                    promptImportFilesOrFolders()
+                } label: {
+                    Label("Import 3D Files or Folder…", systemImage: "plus.rectangle.on.folder")
+                }
+
+                Button {
+                    openSettings()
+                } label: {
+                    Label("Slicer Settings & Hooks…", systemImage: "printer")
+                }
+
+                Divider()
+
                 Button {
                     Task {
                         let urls = SampleMeshGenerator.createSampleModelsOnDisk()
@@ -2272,8 +2264,25 @@ struct ContentView: View {
             } label: {
                 Label("Library Tools", systemImage: "ellipsis.circle")
             }
-            .help("Sample Models & Library Maintenance")
+            .help("Import, Slicer Settings & Library Maintenance")
         }
+
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        // Standalone Search Field at trailing edge of Detail toolbar
+        ToolbarItem(placement: .primaryAction) {
+            ToolbarSearchField(
+                text: $searchText,
+                prompt: "Search",
+                controller: searchFocusController,
+                onExitSearch: {
+                    browserFocusController.focus()
+                }
+            )
+            .frame(width: 185)
+            .help("Search STL, 3MF, tags, designer, or source (⌘F)")
+        }
+        .sharedBackgroundVisibility(.hidden)
     }
 
     // MARK: - Create / Edit Category Sheet
@@ -2457,6 +2466,9 @@ struct ContentView: View {
             Task {
                 await scanner.performFullScan(context: modelContext, includeSpotlight: true)
             }
+        }
+        commandController.onFocusSearch = {
+            searchFocusController.focus()
         }
         commandController.onSetViewMode = { mode in
             viewMode = mode

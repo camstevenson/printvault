@@ -51,9 +51,9 @@ struct InspectorPaneView: View {
 
             // Primary Send to Slicer Action Bar
             slicerActionBar
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color(nsColor: .controlBackgroundColor))
 
             Divider()
 
@@ -541,7 +541,7 @@ struct InspectorPaneView: View {
                             .labelStyle(.iconOnly)
                     }
                     .controlSize(.mini)
-                    .help("Delete all \(group.items.count) models in \(group.title)...")
+                    .help("Delete all \(group.items.count) models in \(group.title)…")
                 }
             }
 
@@ -597,7 +597,7 @@ struct InspectorPaneView: View {
     // MARK: - Slicer Action Bar
 
     private var slicerActionBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 6) {
             Menu {
                 Section("Send to Specific Slicer") {
                     ForEach(slicerService.profiles) { profile in
@@ -623,7 +623,6 @@ struct InspectorPaneView: View {
             } label: {
                 Label("Send to \(slicerService.defaultProfile.name)", systemImage: "paperplane.fill")
                     .fontWeight(.semibold)
-                    .frame(maxWidth: .infinity)
             } primaryAction: {
                 Task {
                     _ = await slicerService.sendToSlicer(items: [item], using: slicerService.defaultProfile)
