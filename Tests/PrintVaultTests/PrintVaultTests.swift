@@ -1769,4 +1769,83 @@ struct PrintVaultTests {
         state.showInspector = false
         #expect(state.inspectorToggleMenuTitle == "Show Inspector")
     }
+
+    // MARK: - Idiomatic macOS Sidebar Icons
+
+    @Test("Sidebar SF Symbols are valid macOS system symbols and use idiomatic outlined variants")
+    func sidebarSymbolsAreValidAndOutlined() {
+        let librarySymbols = ["cube", "heart", "questionmark.folder", "paperplane", "tag", "plus"]
+        let formatSymbols = PrintFileFormat.allCases.map(\.systemImage)
+        let statusSymbols = PrintStatus.allCases.map(\.systemImage)
+        let seedCategorySymbols = PrintCategory.defaultSeeds.map(\.icon)
+        let pickerCategorySymbols = SidebarIconSupport.categoryIconChoices
+
+        let allSymbols = librarySymbols
+            + formatSymbols
+            + statusSymbols
+            + seedCategorySymbols
+            + pickerCategorySymbols
+            + [SidebarIconSupport.defaultCategorySymbol]
+
+        for symbol in allSymbols {
+            #expect(SidebarIconSupport.isValidSystemSymbol(symbol), "Expected valid SF Symbol: \(symbol)")
+            #expect(!symbol.hasSuffix(".fill"), "Sidebar symbol should be outlined, not .fill: \(symbol)")
+            #expect(!symbol.hasSuffix(".filled"), "Sidebar symbol should be outlined, not .filled: \(symbol)")
+        }
+
+        // STL and 3MF formats have distinct icons
+        #expect(Set(formatSymbols).count == PrintFileFormat.allCases.count)
+    }
+
+    @Test("SidebarIconSupport normalizes legacy filled category symbols to outlined macOS equivalents")
+    func sidebarCategorySymbolNormalization() {
+        #expect(SidebarIconSupport.normalizedCategorySymbol("gearshape.2.fill") == "gearshape.2")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("square.grid.3x3.topleft.filled") == "square.grid.3x3")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("house.fill") == "house")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("theatermasks.fill") == "theatermasks")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("ruler.fill") == "ruler")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("cube.box.fill") == "cube.box")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("wrench.and.screwdriver.fill") == "wrench.and.screwdriver")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("gamecontroller.fill") == "gamecontroller")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("cpu.fill") == "cpu")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("keyboard.fill") == "keyboard")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("mountain.2.fill") == "mountain.2")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("figure.stand") == "figure.stand")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("sparkles") == "sparkles")
+        #expect(SidebarIconSupport.normalizedCategorySymbol("   ") == SidebarIconSupport.defaultCategorySymbol)
+        #expect(SidebarIconSupport.normalizedCategorySymbol("not.a.real.symbol.name") == SidebarIconSupport.defaultCategorySymbol)
+    }
+
+    @Test("SidebarIconSupport resolves Finder-idiomatic SF Symbols for standard macOS watched folders")
+    func sidebarWatchedFolderSymbolsMatchFinder() {
+        let standard = SidebarIconSupport.StandardFolderPaths(
+            home: "/Users/tester",
+            desktop: "/Users/tester/Desktop",
+            documents: "/Users/tester/Documents",
+            downloads: "/Users/tester/Downloads",
+            movies: "/Users/tester/Movies",
+            music: "/Users/tester/Music",
+            pictures: "/Users/tester/Pictures",
+            iCloudDrive: "/Users/tester/Library/Mobile Documents/com~apple~CloudDocs"
+        )
+
+        let cases: [(path: String, expected: String)] = [
+            ("/Users/tester/Downloads", "arrow.down.circle"),
+            ("/Users/tester/Downloads/", "arrow.down.circle"),
+            ("/Users/tester/Documents", "doc"),
+            ("/Users/tester/Desktop", "menubar.dock.rectangle"),
+            ("/Users/tester", "house"),
+            ("/Users/tester/Library/Mobile Documents/com~apple~CloudDocs", "icloud"),
+            ("/Users/tester/Movies", "film"),
+            ("/Users/tester/Music", "music.note"),
+            ("/Users/tester/Pictures", "photo"),
+            ("/Users/tester/3D Prints", "folder")
+        ]
+
+        for entry in cases {
+            let symbol = SidebarIconSupport.watchedFolderSymbol(for: entry.path, standardFolders: standard)
+            #expect(symbol == entry.expected)
+            #expect(SidebarIconSupport.isValidSystemSymbol(symbol), "Expected valid SF Symbol: \(symbol)")
+        }
+    }
 }

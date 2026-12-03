@@ -93,7 +93,7 @@ struct ContentView: View {
     @State private var isDeletingModels: Bool = false
     @State private var editingCategory: PrintCategory?
     @State private var categoryNameDraft: String = ""
-    @State private var categoryIconDraft: String = "cube.box.fill"
+    @State private var categoryIconDraft: String = SidebarIconSupport.defaultCategorySymbol
     @State private var categoryColorDraft: Color = .blue
     @State private var thumbnailGeneration: Int = 0
 
@@ -146,6 +146,7 @@ struct ContentView: View {
         let id: String
         let path: String
         let displayName: String
+        let iconName: String
         let count: Int
     }
 
@@ -174,12 +175,13 @@ struct ContentView: View {
             folders: [WatchedFolder]
         ) {
             let newStats = SidebarStats.build(from: items, folders: folders)
+            let standardFolders = SidebarIconSupport.StandardFolderPaths.current()
             stats = newStats
             categorySnapshots = categories.map { cat in
                 CategoryRowSnapshot(
                     id: cat.id,
                     name: cat.name,
-                    iconName: cat.iconName,
+                    iconName: SidebarIconSupport.normalizedCategorySymbol(cat.iconName),
                     count: newStats.categoryCounts[cat.id, default: 0]
                 )
             }
@@ -188,6 +190,7 @@ struct ContentView: View {
                     id: folder.path,
                     path: folder.path,
                     displayName: folder.displayName,
+                    iconName: SidebarIconSupport.watchedFolderSymbol(for: folder.path, standardFolders: standardFolders),
                     count: newStats.folderCounts[folder.path, default: 0]
                 )
             }
@@ -752,53 +755,47 @@ struct ContentView: View {
 
                 Section {
                     ForEach(categories) { category in
-                        HStack {
-                            sidebarLabel(title: category.name, icon: category.iconName)
-                            Spacer()
-                            Text("\(category.count)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 1)
-                        .background(
-                            highlightedDropCategoryId == category.id
-                                ? RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.18))
-                                : nil
-                        )
-                        .tag(SidebarFilter.category(category.id))
-                        .dropDestination(for: String.self) { droppedPayloads, _ in
-                            onDropPayloadsOnCategory(droppedPayloads, category.id)
-                        } isTargeted: { isTargeted in
-                            let nextID: UUID? = isTargeted
-                                ? category.id
-                                : (highlightedDropCategoryId == category.id ? nil : highlightedDropCategoryId)
-                            if highlightedDropCategoryId != nextID {
-                                highlightedDropCategoryId = nextID
+                        sidebarLabel(title: category.name, icon: category.iconName)
+                            .badge(category.count)
+                            .listRowBackground(
+                                highlightedDropCategoryId == category.id
+                                    ? RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.18))
+                                    : nil
+                            )
+                            .tag(SidebarFilter.category(category.id))
+                            .dropDestination(for: String.self) { droppedPayloads, _ in
+                                onDropPayloadsOnCategory(droppedPayloads, category.id)
+                            } isTargeted: { isTargeted in
+                                let nextID: UUID? = isTargeted
+                                    ? category.id
+                                    : (highlightedDropCategoryId == category.id ? nil : highlightedDropCategoryId)
+                                if highlightedDropCategoryId != nextID {
+                                    highlightedDropCategoryId = nextID
+                                }
                             }
-                        }
-                        .contextMenu {
-                            Button {
-                                onEditCategory(category.id)
-                            } label: {
-                                Label("Edit Category...", systemImage: "pencil")
+                            .contextMenu {
+                                Button {
+                                    onEditCategory(category.id)
+                                } label: {
+                                    Label("Edit Category...", systemImage: "pencil")
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    onDeleteCategory(category.id)
+                                } label: {
+                                    Label("Delete Category", systemImage: "trash")
+                                }
                             }
-                            Divider()
-                            Button(role: .destructive) {
-                                onDeleteCategory(category.id)
-                            } label: {
-                                Label("Delete Category", systemImage: "trash")
-                            }
-                        }
                     }
                 } header: {
                     HStack {
                         Text("Categories")
                         Spacer()
-                        Button(action: onCreateCategory) {
-                            Image(systemName: "plus.circle")
-                        }
-                        .buttonStyle(.plain)
-                        .help("New Category")
+                        Button("New Category", systemImage: "plus", action: onCreateCategory)
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("New Category")
                     }
                 }
 
@@ -806,7 +803,7 @@ struct ContentView: View {
                     ForEach(PrintFileFormat.allCases) { fmt in
                         sidebarRow(
                             title: fmt.displayName,
-                            icon: "doc.badge.gearshape",
+                            icon: fmt.systemImage,
                             count: stats.formatCounts[fmt, default: 0],
                             tag: .format(fmt)
                         )
@@ -826,55 +823,49 @@ struct ContentView: View {
 
                 Section {
                     ForEach(watchedFolders) { folder in
-                        HStack {
-                            sidebarLabel(title: folder.displayName, icon: "folder")
-                            Spacer()
-                            Text("\(folder.count)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        .tag(SidebarFilter.folder(folder.path))
-                        .contextMenu {
-                            Button("Scan Folder Now", action: onScanFolder)
-                            Button("Reveal in Finder") {
-                                onRevealFolder(folder.path)
+                        sidebarLabel(title: folder.displayName, icon: folder.iconName)
+                            .badge(folder.count)
+                            .tag(SidebarFilter.folder(folder.path))
+                            .contextMenu {
+                                Button("Scan Folder Now", action: onScanFolder)
+                                Button("Reveal in Finder") {
+                                    onRevealFolder(folder.path)
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    onRemoveWatchedFolder(folder.path)
+                                } label: {
+                                    Label("Remove Watched Folder", systemImage: "trash")
+                                }
                             }
-                            Divider()
-                            Button(role: .destructive) {
-                                onRemoveWatchedFolder(folder.path)
-                            } label: {
-                                Label("Remove Watched Folder", systemImage: "trash")
-                            }
-                        }
                     }
                 } header: {
                     HStack {
                         Text("Watched Folders")
                         Spacer()
-                        Button(action: onAddWatchedFolder) {
-                            Image(systemName: "folder.badge.plus")
-                        }
-                        .buttonStyle(.plain)
-                        .help("Add Watched Folder")
+                        Button("Add Watched Folder", systemImage: "plus", action: onAddWatchedFolder)
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("Add Watched Folder")
                     }
                 }
 
                 if !stats.sortedTags.isEmpty {
                     Section("Tags") {
                         ForEach(stats.sortedTags, id: \.self) { tag in
-                            HStack {
-                                sidebarLabel(title: tag, icon: "tag")
-                                Spacer()
-                                Text("\(stats.tagCounts[tag, default: 0])")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .tag(SidebarFilter.tag(tag))
+                            sidebarRow(
+                                title: tag,
+                                icon: "tag",
+                                count: stats.tagCounts[tag, default: 0],
+                                tag: .tag(tag)
+                            )
                         }
                     }
                 }
             }
             .listStyle(.sidebar)
+            .symbolVariant(.none)
         }
 
         private func sidebarLabel(title: String, icon: String) -> some View {
@@ -883,9 +874,7 @@ struct ContentView: View {
                     .padding(.leading, 3)
             } icon: {
                 Image(systemName: icon)
-                    .font(.system(size: 12.5, weight: .regular))
-                    .symbolRenderingMode(.monochrome)
-                    .frame(width: 20, alignment: .center)
+                    .imageScale(.medium)
             }
         }
 
@@ -895,16 +884,9 @@ struct ContentView: View {
             count: Int,
             tag: SidebarFilter
         ) -> some View {
-            HStack {
-                sidebarLabel(title: title, icon: icon)
-                Spacer()
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .tag(tag)
+            sidebarLabel(title: title, icon: icon)
+                .badge(count)
+                .tag(tag)
         }
     }
 
@@ -2305,7 +2287,7 @@ struct ContentView: View {
     private func beginCreateCategory() {
         editingCategory = nil
         categoryNameDraft = ""
-        categoryIconDraft = "cube.box.fill"
+        categoryIconDraft = SidebarIconSupport.defaultCategorySymbol
         categoryColorDraft = .blue
         showCategorySheet = true
     }
@@ -2313,17 +2295,13 @@ struct ContentView: View {
     private func beginEditCategory(_ category: PrintCategory) {
         editingCategory = category
         categoryNameDraft = category.name
-        categoryIconDraft = category.iconName
+        categoryIconDraft = SidebarIconSupport.normalizedCategorySymbol(category.iconName)
         categoryColorDraft = category.color
         showCategorySheet = true
     }
 
     private var categoryEditorSheet: some View {
-        let icons = [
-            "cube.box.fill", "gearshape.2.fill", "square.grid.3x3.topleft.filled",
-            "figure.stand", "house.fill", "theatermasks.fill", "ruler.fill",
-            "wrench.and.screwdriver.fill", "gamecontroller.fill", "cpu.fill"
-        ]
+        let icons = SidebarIconSupport.categoryIconChoices
 
         return VStack(alignment: .leading, spacing: 14) {
             Text(editingCategory == nil ? "Create Category" : "Edit Category")
@@ -2398,6 +2376,17 @@ struct ContentView: View {
         _ = VLMCategorizerService.mergeDuplicateCategories(context: modelContext)
 
         let existingCategories = (try? modelContext.fetch(FetchDescriptor<PrintCategory>())) ?? []
+        var normalizedCategoryIcons = false
+        for category in existingCategories {
+            let normalized = SidebarIconSupport.normalizedCategorySymbol(category.iconName)
+            if category.iconName != normalized {
+                category.iconName = normalized
+                normalizedCategoryIcons = true
+            }
+        }
+        if normalizedCategoryIcons {
+            try? modelContext.save()
+        }
         let existingFolders = (try? modelContext.fetch(FetchDescriptor<WatchedFolder>())) ?? []
         let existingItems = (try? modelContext.fetch(FetchDescriptor<PrintFileItem>())) ?? []
         let hasBootstrapped = UserDefaults.standard.bool(forKey: Self.bootstrappedDefaultsKey)

@@ -1118,14 +1118,14 @@ public final class VLMCategorizerService {
 
     private static func pickStyleForNewCategory(name: String, existingCount: Int) -> (icon: String, hex: String) {
         let lower = name.lowercased()
-        if lower.contains("keycap") || lower.contains("keyboard") { return ("keyboard.fill", "#6366F1") }
-        if lower.contains("terrain") || lower.contains("scenery") || lower.contains("diorama") { return ("mountain.2.fill", "#14B8A6") }
-        if lower.contains("game") || lower.contains("board") { return ("gamecontroller.fill", "#A855F7") }
-        if lower.contains("tool") || lower.contains("hardware") || lower.contains("plumb") { return ("wrench.and.screwdriver.fill", "#0EA5E9") }
+        if lower.contains("keycap") || lower.contains("keyboard") { return ("keyboard", "#6366F1") }
+        if lower.contains("terrain") || lower.contains("scenery") || lower.contains("diorama") { return ("mountain.2", "#14B8A6") }
+        if lower.contains("game") || lower.contains("board") { return ("gamecontroller", "#A855F7") }
+        if lower.contains("tool") || lower.contains("hardware") || lower.contains("plumb") { return ("wrench.and.screwdriver", "#0EA5E9") }
         if lower.contains("decor") || lower.contains("art") || lower.contains("vase") { return ("sparkles", "#F43F5E") }
-        if lower.contains("tech") || lower.contains("electron") || lower.contains("cable") { return ("cpu.fill", "#3B82F6") }
+        if lower.contains("tech") || lower.contains("electron") || lower.contains("cable") { return ("cpu", "#3B82F6") }
 
         let palette = ["#6366F1", "#14B8A6", "#F43F5E", "#84CC16", "#A855F7", "#0EA5E9"]
-        return ("cube.box.fill", palette[existingCount % palette.count])
+        return (SidebarIconSupport.defaultCategorySymbol, palette[existingCount % palette.count])
     }
 }

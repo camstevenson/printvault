@@ -85,6 +85,7 @@ struct ModelGridCardView: View {
                     if item.printStatus != .unprinted {
                         HStack(spacing: 3) {
                             Image(systemName: item.printStatus.systemImage)
+                                .symbolVariant(.fill)
                             Text(item.printStatus.label)
                         }
                         .font(.system(size: 10, weight: .medium))

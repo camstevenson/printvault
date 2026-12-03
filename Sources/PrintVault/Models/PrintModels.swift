@@ -28,6 +28,13 @@ public enum PrintFileFormat: String, Codable, CaseIterable, Identifiable, Sendab
         }
     }
 
+    public var systemImage: String {
+        switch self {
+        case .stl: return "view.3d"
+        case .threemf: return "square.stack.3d.up"
+        }
+    }
+
     public static let supportedExtensions: Set<String> = ["stl", "3mf"]
 
     public static func from(extension ext: String) -> PrintFileFormat? {
@@ -57,9 +64,9 @@ public enum PrintStatus: String, Codable, CaseIterable, Identifiable, Sendable {
     public var systemImage: String {
         switch self {
         case .unprinted: return "cube.transparent"
-        case .queued: return "tray.full.fill"
-        case .printed: return "checkmark.seal.fill"
-        case .failed: return "exclamationmark.triangle.fill"
+        case .queued: return "tray.full"
+        case .printed: return "checkmark.seal"
+        case .failed: return "exclamationmark.triangle"
         }
     }
 
@@ -98,7 +105,7 @@ public final class PrintCategory: Hashable, Identifiable {
     public init(
         id: UUID = UUID(),
         name: String,
-        iconName: String = "cube.box.fill",
+        iconName: String = SidebarIconSupport.defaultCategorySymbol,
         colorHex: String = "#3B82F6",
         sortOrder: Int = 0
     ) {
@@ -116,12 +123,12 @@ public final class PrintCategory: Hashable, Identifiable {
 
     public static var defaultSeeds: [(name: String, icon: String, hex: String)] {
         [
-            ("Functional Parts", "gearshape.2.fill", "#3B82F6"),
-            ("Organizers & Gridfinity", "square.grid.3x3.topleft.filled", "#10B981"),
+            ("Functional Parts", "gearshape.2", "#3B82F6"),
+            ("Organizers & Gridfinity", "square.grid.3x3", "#10B981"),
             ("Miniatures & Figurines", "figure.stand", "#8B5CF6"),
-            ("Household & Mounts", "house.fill", "#F59E0B"),
-            ("Cosplay & Props", "theatermasks.fill", "#EC4899"),
-            ("Calibration & Test", "ruler.fill", "#06B6D4")
+            ("Household & Mounts", "house", "#F59E0B"),
+            ("Cosplay & Props", "theatermasks", "#EC4899"),
+            ("Calibration & Test", "ruler", "#06B6D4")
         ]
     }
 }

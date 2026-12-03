@@ -31,6 +31,7 @@
 		C87A49778298A15BE2A79794 /* SampleMeshGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4F17F3ACB5D4F84AF57D6AC /* SampleMeshGenerator.swift */; };
 		C9BC0050CACE8AAD2C9E4386 /* FinderTagService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1724A5892F8AAF5358EC3C2D /* FinderTagService.swift */; };
 		DF5E5EFF1010477C8CDB0F8E /* PrintModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 592852C88B23DBD828525BFE /* PrintModels.swift */; };
+		DFDE5B966AFB523D84789FAC /* SidebarIconSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D6E44F54A1643D0D9C04E8 /* SidebarIconSupport.swift */; };
 		E687A2510EF7C8B846D55F05 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AA6BBD9A24062379E7F052A /* ContentView.swift */; };
 		EB613A8C936C49FE51D0F662 /* DownloadProvenanceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5073E77ABDD3D2080DC4269 /* DownloadProvenanceService.swift */; };
 		ECB140478156B6294BB39FC6 /* DownloadProvenance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CB9DE622601B4C069D54231 /* DownloadProvenance.swift */; };
@@ -74,6 +75,7 @@
 		A303E50FD5D89D8C6CDF1D05 /* PrintVault.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PrintVault.entitlements; sourceTree = "<group>"; };
 		A715107A794842E54795473D /* ModelDeletionRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDeletionRequest.swift; sourceTree = "<group>"; };
 		AD74E4B29BCC5C29D7ECDFC0 /* VLMCategorizerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VLMCategorizerService.swift; sourceTree = "<group>"; };
+		B7D6E44F54A1643D0D9C04E8 /* SidebarIconSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarIconSupport.swift; sourceTree = "<group>"; };
 		B92075C3E37C9F5CCC1F7C73 /* SlicerSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlicerSettingsView.swift; sourceTree = "<group>"; };
 		C098A4EEB2EC7D5C52BB87BD /* FileScannerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileScannerService.swift; sourceTree = "<group>"; };
 		C7A10ED1CCCA650CDD5847B9 /* SlicerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlicerService.swift; sourceTree = "<group>"; };
@@ -123,6 +125,7 @@
 				488EBDC15A113548C5DE6536 /* ModelDeletionResult.swift */,
 				6D0A733486C092D8B6DA614B /* ModelDeletionScope.swift */,
 				592852C88B23DBD828525BFE /* PrintModels.swift */,
+				B7D6E44F54A1643D0D9C04E8 /* SidebarIconSupport.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -319,6 +322,7 @@
 				4FF2AD5C58FFDC96A7F5FC91 /* PrintVaultApp.swift in Sources */,
 				FA5214EC6AFF663E25E5DA10 /* PrintVaultCommands.swift in Sources */,
 				C87A49778298A15BE2A79794 /* SampleMeshGenerator.swift in Sources */,
+				DFDE5B966AFB523D84789FAC /* SidebarIconSupport.swift in Sources */,
 				BB4A25B94C9F70AF9D492040 /* SingleInstanceGuard.swift in Sources */,
 				F9492E051030956416C6DD0E /* SlicerService.swift in Sources */,
 				1E3E065F4391ED9CFB3BA5A4 /* SlicerSettingsView.swift in Sources */,
