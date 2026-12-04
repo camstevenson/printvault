@@ -94,7 +94,7 @@ struct ContentView: View {
     @State private var editingCategory: PrintCategory?
     @State private var categoryNameDraft: String = ""
     @State private var categoryIconDraft: String = SidebarIconSupport.defaultCategorySymbol
-    @State private var categoryColorDraft: Color = .blue
+    @State private var categoryColorHexDraft: String? = nil
     @State private var thumbnailGeneration: Int = 0
 
     fileprivate struct SidebarStats: Equatable {
@@ -139,7 +139,12 @@ struct ContentView: View {
         let id: UUID
         let name: String
         let iconName: String
+        let colorHex: String
         let count: Int
+
+        var customColor: Color? {
+            Color(hex: colorHex)
+        }
     }
 
     fileprivate struct WatchedFolderRowSnapshot: Identifiable, Equatable {
@@ -182,6 +187,7 @@ struct ContentView: View {
                     id: cat.id,
                     name: cat.name,
                     iconName: SidebarIconSupport.normalizedCategorySymbol(cat.iconName),
+                    colorHex: cat.colorHex,
                     count: newStats.categoryCounts[cat.id, default: 0]
                 )
             }
@@ -333,6 +339,7 @@ struct ContentView: View {
             hasher.combine(cat.id)
             hasher.combine(cat.name)
             hasher.combine(cat.iconName)
+            hasher.combine(cat.colorHex)
         }
         hasher.combine(watchedFolders.count)
         for folder in watchedFolders {
@@ -755,8 +762,12 @@ struct ContentView: View {
 
                 Section {
                     ForEach(categories) { category in
-                        sidebarLabel(title: category.name, icon: category.iconName)
-                            .badge(category.count)
+                        sidebarLabel(
+                            title: category.name,
+                            icon: category.iconName,
+                            tint: category.customColor
+                        )
+                        .badge(category.count)
                             .listRowBackground(
                                 highlightedDropCategoryId == category.id
                                     ? RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.18))
@@ -868,13 +879,19 @@ struct ContentView: View {
             .symbolVariant(.none)
         }
 
-        private func sidebarLabel(title: String, icon: String) -> some View {
+        private func sidebarLabel(title: String, icon: String, tint: Color? = nil) -> some View {
             Label {
                 Text(title)
                     .padding(.leading, 3)
             } icon: {
-                Image(systemName: icon)
-                    .imageScale(.medium)
+                if let tint {
+                    Image(systemName: icon)
+                        .imageScale(.medium)
+                        .foregroundStyle(tint)
+                } else {
+                    Image(systemName: icon)
+                        .imageScale(.medium)
+                }
             }
         }
 
@@ -2288,7 +2305,7 @@ struct ContentView: View {
         editingCategory = nil
         categoryNameDraft = ""
         categoryIconDraft = SidebarIconSupport.defaultCategorySymbol
-        categoryColorDraft = .blue
+        categoryColorHexDraft = nil
         showCategorySheet = true
     }
 
@@ -2296,79 +2313,52 @@ struct ContentView: View {
         editingCategory = category
         categoryNameDraft = category.name
         categoryIconDraft = SidebarIconSupport.normalizedCategorySymbol(category.iconName)
-        categoryColorDraft = category.color
+        categoryColorHexDraft = category.customColor != nil ? category.colorHex : nil
         showCategorySheet = true
     }
 
     private var categoryEditorSheet: some View {
-        let icons = SidebarIconSupport.categoryIconChoices
-
-        return VStack(alignment: .leading, spacing: 14) {
-            Text(editingCategory == nil ? "Create Category" : "Edit Category")
-                .font(.headline)
-
-            TextField("Category Name (e.g. Multiboard, Voron Parts, Desk Setup)", text: $categoryNameDraft)
-                .textFieldStyle(.roundedBorder)
-
-            ColorPicker("Badge Color", selection: $categoryColorDraft, supportsOpacity: false)
-
-            Text("Icon")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 8) {
-                ForEach(icons, id: \.self) { icon in
-                    Button {
-                        categoryIconDraft = icon
-                    } label: {
-                        Image(systemName: icon)
-                            .font(.title3)
-                            .frame(width: 36, height: 36)
-                            .background(categoryIconDraft == icon ? categoryColorDraft.opacity(0.25) : Color.secondary.opacity(0.1))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    .buttonStyle(.plain)
+        CategoryEditorSheetView(
+            isEditing: editingCategory != nil,
+            name: $categoryNameDraft,
+            iconName: $categoryIconDraft,
+            customColorHex: $categoryColorHexDraft,
+            onCancel: {
+                showCategorySheet = false
+            },
+            onSave: {
+                let trimmed = categoryNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                let normalizedIcon = SidebarIconSupport.normalizedCategorySymbol(categoryIconDraft)
+                let colorHex = categoryColorHexDraft ?? PrintCategory.defaultColorHex
+                if let existing = editingCategory {
+                    existing.name = trimmed
+                    existing.iconName = normalizedIcon
+                    existing.colorHex = colorHex
+                } else {
+                    let cat = PrintCategory(
+                        name: trimmed,
+                        iconName: normalizedIcon,
+                        colorHex: colorHex,
+                        sortOrder: categories.count
+                    )
+                    modelContext.insert(cat)
                 }
+                try? modelContext.save()
+                projection.updateSidebarStats(
+                    items: allItems,
+                    categories: categories,
+                    folders: watchedFolders
+                )
+                showCategorySheet = false
             }
-
-            HStack {
-                Spacer()
-                Button("Cancel") {
-                    showCategorySheet = false
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Button(editingCategory == nil ? "Create" : "Save") {
-                    let trimmed = categoryNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    if let existing = editingCategory {
-                        existing.name = trimmed
-                        existing.iconName = categoryIconDraft
-                        existing.colorHex = categoryColorDraft.toHex()
-                    } else {
-                        let cat = PrintCategory(
-                            name: trimmed,
-                            iconName: categoryIconDraft,
-                            colorHex: categoryColorDraft.toHex(),
-                            sortOrder: categories.count
-                        )
-                        modelContext.insert(cat)
-                    }
-                    try? modelContext.save()
-                    showCategorySheet = false
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(categoryNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 360)
+        )
     }
 
     // MARK: - Bootstrap & File Dialog Helpers
 
     private static let bootstrappedDefaultsKey = "PrintVault.HasBootstrappedDefaults.v1"
+    private static let migratedDefaultCategoryColorsKey = "PrintVault.HasMigratedDefaultCategoryColors.v1"
 
     private func bootstrapInitialDataAndScan() async {
         // Remove any previously indexed unsupported formats (e.g. .obj, .ply) and collapse slug duplicate categories
@@ -2376,16 +2366,25 @@ struct ContentView: View {
         _ = VLMCategorizerService.mergeDuplicateCategories(context: modelContext)
 
         let existingCategories = (try? modelContext.fetch(FetchDescriptor<PrintCategory>())) ?? []
-        var normalizedCategoryIcons = false
+        let shouldMigrateLegacyColors = !UserDefaults.standard.bool(forKey: Self.migratedDefaultCategoryColorsKey)
+        var updatedExistingCategories = false
         for category in existingCategories {
             let normalized = SidebarIconSupport.normalizedCategorySymbol(category.iconName)
             if category.iconName != normalized {
                 category.iconName = normalized
-                normalizedCategoryIcons = true
+                updatedExistingCategories = true
+            }
+            if shouldMigrateLegacyColors,
+               PrintCategory.legacySeedColorHexes.contains(category.colorHex.uppercased()) {
+                category.colorHex = PrintCategory.defaultColorHex
+                updatedExistingCategories = true
             }
         }
-        if normalizedCategoryIcons {
+        if updatedExistingCategories {
             try? modelContext.save()
+        }
+        if shouldMigrateLegacyColors {
+            UserDefaults.standard.set(true, forKey: Self.migratedDefaultCategoryColorsKey)
         }
         let existingFolders = (try? modelContext.fetch(FetchDescriptor<WatchedFolder>())) ?? []
         let existingItems = (try? modelContext.fetch(FetchDescriptor<PrintFileItem>())) ?? []

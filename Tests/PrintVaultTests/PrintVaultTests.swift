@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import SwiftUI
 import Testing
 import SwiftData
 import simd
@@ -1847,5 +1848,54 @@ struct PrintVaultTests {
             #expect(symbol == entry.expected)
             #expect(SidebarIconSupport.isValidSystemSymbol(symbol), "Expected valid SF Symbol: \(symbol)")
         }
+    }
+
+    @Test("SidebarIconSupport category icon catalog is rich, deduplicated, searchable, and supports custom SF Symbols and color presets")
+    func sidebarCategoryCatalogSearchAndColors() {
+        let allChoices = SidebarIconSupport.categoryIconChoices
+        #expect(allChoices.count >= 60)
+        #expect(Set(allChoices).count == allChoices.count)
+
+        // Keyword and label filtering
+        let gridMatches = SidebarIconSupport.filteredIconGroups(matching: "gridfinity")
+            .flatMap { $0.icons.map(\.symbolName) }
+        #expect(gridMatches.contains("square.grid.3x3"))
+
+        let keycapMatches = SidebarIconSupport.filteredIconGroups(matching: "keycap")
+            .flatMap { $0.icons.map(\.symbolName) }
+        #expect(keycapMatches.contains("keyboard"))
+
+        let planterMatches = SidebarIconSupport.filteredIconGroups(matching: "planter")
+            .flatMap { $0.icons.map(\.symbolName) }
+        #expect(planterMatches.contains("leaf"))
+
+        // Direct custom SF Symbol lookup
+        #expect(SidebarIconSupport.customSymbolCandidate(for: "atom") == "atom")
+        #expect(SidebarIconSupport.customSymbolCandidate(for: "bell.fill") == "bell")
+        #expect(SidebarIconSupport.customSymbolCandidate(for: "cube.box") == nil) // already curated
+        #expect(SidebarIconSupport.customSymbolCandidate(for: "not.a.real.symbol") == nil)
+
+        // Color presets round-trip cleanly through hex
+        #expect(SidebarIconSupport.categoryColorPresets.count >= 10)
+        for preset in SidebarIconSupport.categoryColorPresets {
+            #expect(preset.color.toHex().uppercased() == preset.hex.uppercased())
+        }
+
+        // Wide-gamut Display P3 colors clamp cleanly to valid 6-digit sRGB hex
+        let vividP3 = Color(.displayP3, red: 1.0, green: 0.2, blue: 0.0, opacity: 1.0)
+        let vividHex = vividP3.toHex()
+        #expect(vividHex.count == 7 && vividHex.hasPrefix("#"))
+        #expect(Color(hex: vividHex) != nil)
+
+        // Default categories use no custom color override so they match non-category sidebar icons
+        for seed in PrintCategory.defaultSeeds {
+            #expect(seed.hex == PrintCategory.defaultColorHex)
+            let cat = PrintCategory(name: seed.name, iconName: seed.icon, colorHex: seed.hex)
+            #expect(cat.customColor == nil)
+        }
+        let freshCategory = PrintCategory(name: "Custom")
+        #expect(freshCategory.customColor == nil)
+        let tintedCategory = PrintCategory(name: "Orange", colorHex: "#F97316")
+        #expect(tintedCategory.customColor != nil)
     }
 }

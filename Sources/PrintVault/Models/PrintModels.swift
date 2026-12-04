@@ -102,11 +102,14 @@ public final class PrintCategory: Hashable, Identifiable {
     @Relationship(deleteRule: .nullify, inverse: \PrintFileItem.category)
     public var items: [PrintFileItem] = []
 
+    /// Empty string sentinel indicating a category uses the default macOS sidebar icon tint.
+    public static let defaultColorHex = ""
+
     public init(
         id: UUID = UUID(),
         name: String,
         iconName: String = SidebarIconSupport.defaultCategorySymbol,
-        colorHex: String = "#3B82F6",
+        colorHex: String = PrintCategory.defaultColorHex,
         sortOrder: Int = 0
     ) {
         self.id = id
@@ -117,20 +120,31 @@ public final class PrintCategory: Hashable, Identifiable {
         self.createdAt = Date()
     }
 
+    /// Explicit custom color chosen by the user, or `nil` when using the default macOS sidebar icon tint.
+    public var customColor: Color? {
+        Color(hex: colorHex)
+    }
+
     public var color: Color {
-        Color(hex: colorHex) ?? .accentColor
+        customColor ?? .accentColor
     }
 
     public static var defaultSeeds: [(name: String, icon: String, hex: String)] {
         [
-            ("Functional Parts", "gearshape.2", "#3B82F6"),
-            ("Organizers & Gridfinity", "square.grid.3x3", "#10B981"),
-            ("Miniatures & Figurines", "figure.stand", "#8B5CF6"),
-            ("Household & Mounts", "house", "#F59E0B"),
-            ("Cosplay & Props", "theatermasks", "#EC4899"),
-            ("Calibration & Test", "ruler", "#06B6D4")
+            ("Functional Parts", "gearshape.2", defaultColorHex),
+            ("Organizers & Gridfinity", "square.grid.3x3", defaultColorHex),
+            ("Miniatures & Figurines", "figure.stand", defaultColorHex),
+            ("Household & Mounts", "house", defaultColorHex),
+            ("Cosplay & Props", "theatermasks", defaultColorHex),
+            ("Calibration & Test", "ruler", defaultColorHex)
         ]
     }
+
+    /// Legacy hardcoded default/VLM colors from earlier versions, used for a one-time non-destructive migration to Default.
+    public static let legacySeedColorHexes: Set<String> = [
+        "#3B82F6", "#10B981", "#8B5CF6", "#F59E0B", "#EC4899", "#06B6D4",
+        "#6366F1", "#14B8A6", "#F43F5E", "#84CC16", "#A855F7", "#0EA5E9"
+    ]
 }
 
 // MARK: - PrintFileItem (@Model)
@@ -426,9 +440,9 @@ extension Color {
         guard let nsColor = NSColor(self).usingColorSpace(.sRGB) else {
             return "#3B82F6"
         }
-        let r = Int(round(nsColor.redComponent * 255))
-        let g = Int(round(nsColor.greenComponent * 255))
-        let b = Int(round(nsColor.blueComponent * 255))
+        let r = min(max(Int(round(nsColor.redComponent * 255)), 0), 255)
+        let g = min(max(Int(round(nsColor.greenComponent * 255)), 0), 255)
+        let b = min(max(Int(round(nsColor.blueComponent * 255)), 0), 255)
         return String(format: "#%02X%02X%02X", r, g, b)
     }
 }
