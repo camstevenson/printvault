@@ -2078,8 +2078,8 @@ struct ContentView: View {
             }
         }
 
-        // Cluster 1: Display, Grouping & Sort
-        ToolbarItemGroup(placement: .primaryAction) {
+        // Centered button group: Display, Sort/Group & Library Actions
+        ToolbarItemGroup(placement: .principal) {
             Picker("View Mode", selection: $viewMode) {
                 Label("Grid View", systemImage: "square.grid.2x2")
                     .tag(BrowserViewMode.grid)
@@ -2158,12 +2158,7 @@ struct ContentView: View {
                 Label("Sort & Group", systemImage: "arrow.up.arrow.down")
             }
             .help("Sort By: \(sortOrder.rawValue)")
-        }
 
-        ToolbarSpacer(.fixed, placement: .primaryAction)
-
-        // Cluster 2: Library Actions & Maintenance
-        ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 showAICategorizeSheet = true
             } label: {
@@ -2265,8 +2260,6 @@ struct ContentView: View {
             }
             .help("Import, Slicer Settings & Library Maintenance")
         }
-
-        ToolbarSpacer(.fixed, placement: .primaryAction)
 
         // Standalone Search Field at trailing edge of Detail toolbar
         ToolbarItem(placement: .primaryAction) {
