@@ -30,3 +30,7 @@ playground.xcworkspace
 .AppleDouble
 .LSOverride
 ._*
+
+# Release artifacts & local signing credentials
+dist/
+.env.release
