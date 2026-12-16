@@ -299,6 +299,67 @@ public enum DownloadProvenanceService {
         )
     }
 
+    /// Merges disk-read provenance into an item's current fields during an explicit user-triggered refresh.
+    /// Replaces blank, stale, or wrong cross-site values while avoiding downgrading a specific model URL
+    /// to a bare homepage origin on the same site.
+    public static func resolveManualRefresh(
+        currentSourceURL: String?,
+        currentDesigner: String?,
+        currentLicense: String?,
+        refreshed: DownloadProvenance
+    ) -> (sourceURL: String?, designer: String?, license: String?, didChange: Bool) {
+        var nextURL = currentSourceURL
+        var nextDesigner = currentDesigner
+        var nextLicense = currentLicense
+        var didChange = false
+
+        if let refreshedURL = refreshed.sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !refreshedURL.isEmpty {
+            let trimmedCurrent = currentSourceURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let currentBlank = trimmedCurrent.isEmpty
+            let refreshedIsBare = isBareOriginURL(refreshedURL)
+
+            let shouldReplaceURL: Bool
+            if currentBlank {
+                shouldReplaceURL = true
+            } else if !refreshedIsBare {
+                shouldReplaceURL = (trimmedCurrent != refreshedURL)
+            } else {
+                // Refreshed URL is a bare origin (e.g. https://makerworld.com/).
+                // Keep a more specific URL on the same site, but replace wrong/cross-site or invalid URLs.
+                if let currentParsed = validatedWebURL(from: trimmedCurrent),
+                   let refreshedParsed = validatedWebURL(from: refreshedURL) {
+                    let sameSite = displaySiteName(for: currentParsed)
+                        .caseInsensitiveCompare(displaySiteName(for: refreshedParsed)) == .orderedSame
+                    shouldReplaceURL = !sameSite
+                } else {
+                    shouldReplaceURL = true
+                }
+            }
+
+            if shouldReplaceURL, nextURL != refreshedURL {
+                nextURL = refreshedURL
+                didChange = true
+            }
+        }
+
+        if let refreshedDesigner = refreshed.designer?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !refreshedDesigner.isEmpty,
+           nextDesigner != refreshedDesigner {
+            nextDesigner = refreshedDesigner
+            didChange = true
+        }
+
+        if let refreshedLicense = refreshed.license?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !refreshedLicense.isEmpty,
+           nextLicense != refreshedLicense {
+            nextLicense = refreshedLicense
+            didChange = true
+        }
+
+        return (nextURL, nextDesigner, nextLicense, didChange)
+    }
+
     // MARK: - Provenance Extraction & URL Resolution
 
     /// Resolves the best source webpage URL and any inferable designer attribution from a raw
@@ -641,6 +702,7 @@ public enum DownloadProvenanceService {
             let cleaned = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty,
                   cleaned.count <= 80,
+                  !isEmptyMetadataPlaceholder(cleaned),
                   !ignoredCreatorToolNames.contains(cleaned.lowercased()) else {
                 return nil
             }
@@ -651,7 +713,11 @@ public enum DownloadProvenanceService {
         let rawLicense = value(forAny: ["license", "copyright"])
         let license: String? = rawLicense.flatMap { candidate in
             let cleaned = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty, cleaned.count <= 120 else { return nil }
+            guard !cleaned.isEmpty,
+                  cleaned.count <= 120,
+                  !isEmptyMetadataPlaceholder(cleaned) else {
+                return nil
+            }
             return normalizeLicenseText(cleaned) ?? cleaned
         }
 
@@ -679,7 +745,11 @@ public enum DownloadProvenanceService {
         let handle = pipe.fileHandleForReading
         var buffer = Data()
         buffer.reserveCapacity(min(maxBytes, 16_384))
-        let resourcesMarker = Data("<resources".utf8)
+        // Stop early only when inline mesh geometry starts so Production-Extension `.3mf` files
+        // (Bambu Studio / MakerWorld), which store meshes in `3D/Objects/*.model` and append
+        // `<metadata name="DesignModelId">` after `</build>`, are read in full.
+        let meshMarker = Data("<mesh".utf8)
+        let verticesMarker = Data("<vertices".utf8)
 
         while buffer.count < maxBytes {
             let chunkSize = min(8_192, maxBytes - buffer.count)
@@ -687,7 +757,7 @@ public enum DownloadProvenanceService {
                 break
             }
             buffer.append(chunk)
-            if buffer.range(of: resourcesMarker) != nil {
+            if buffer.range(of: meshMarker) != nil || buffer.range(of: verticesMarker) != nil {
                 break
             }
         }
@@ -701,14 +771,15 @@ public enum DownloadProvenanceService {
     }
 
     private static func parse3MFMetadataTags(from xml: String) -> [String: String] {
-        // Limit scanning to the header before `<resources` when present
-        let headerSlice: Substring
-        if let resourcesRange = xml.range(of: "<resources", options: .caseInsensitive) {
-            headerSlice = xml[..<resourcesRange.lowerBound]
+        // Skip inline `<mesh>` geometry when present, while preserving trailing `<metadata>` tags
+        // placed after `</build>` in Production-Extension `.3mf` files.
+        let scanSlice: Substring
+        if let meshRange = xml.range(of: "<mesh", options: .caseInsensitive) {
+            scanSlice = xml[..<meshRange.lowerBound]
         } else {
-            headerSlice = xml[...]
+            scanSlice = xml[...]
         }
-        let headerString = String(headerSlice)
+        let headerString = String(scanSlice)
         let nsHeader = headerString as NSString
 
         guard let regex = metadataTagRegex else {
@@ -728,6 +799,11 @@ public enum DownloadProvenanceService {
             }
         }
         return result
+    }
+
+    private static func isEmptyMetadataPlaceholder(_ value: String) -> Bool {
+        let lower = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "[]" || lower == "{}" || lower == "null" || lower == "none"
     }
 
     private static func buildMakerWorldModelURL(modelID: String, profileID: String?) -> String? {

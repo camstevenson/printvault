@@ -1451,6 +1451,108 @@ struct PrintVaultTests {
         )
     }
 
+    @Test("DownloadProvenanceService parses trailing .3mf metadata after </build>, ignores placeholder tags, and repairs cross-site provenance on manual refresh")
+    func trailing3MFMetadataAndManualRefreshResolution() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Production-extension .3mf with DesignModelId/DesignProfileId appended AFTER </build>
+        let trailingNumericXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" unit="millimeter">
+          <metadata name="Application">BambuStudio-02.06.00.51</metadata>
+          <metadata name="Designer">Cadel</metadata>
+          <metadata name="License">Standard Digital File License</metadata>
+          <resources>
+            <object id="2" type="model">
+              <components>
+                <component p:path="/3D/Objects/object_4.model" objectid="1" />
+              </components>
+            </object>
+          </resources>
+          <build>
+            <item objectid="2" />
+          </build>
+          <metadata name="CopyRight">[]</metadata>
+          <metadata name="ProfileUserName">Cadel</metadata>
+          <metadata name="DesignRegion">US</metadata>
+          <metadata name="DesignModelId">DSM00000001200654</metadata>
+          <metadata name="DesignProfileId">823307567</metadata>
+        </model>
+        """
+        let trailingNumericProv = DownloadProvenanceService.extractProvenance(from3MFModelHeader: trailingNumericXML)
+        #expect(trailingNumericProv.sourceURL == "https://makerworld.com/en/models/1200654#profileId-823307567")
+        #expect(trailingNumericProv.designer == "Cadel")
+        #expect(trailingNumericProv.license == "Standard Digital File License")
+
+        // Verify end-to-end zip extraction on a Production-Extension .3mf (where <resources> has <components>, no <mesh>)
+        let staging = dir.appendingPathComponent("prod_3mf", isDirectory: true)
+        let modelDir = staging.appendingPathComponent("3D", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        try trailingNumericXML.write(to: modelDir.appendingPathComponent("3dmodel.model"), atomically: true, encoding: .utf8)
+
+        let prod3MFURL = dir.appendingPathComponent("Arthas_Trailing.3mf")
+        let zipProc = Process()
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zipProc.currentDirectoryURL = staging
+        zipProc.arguments = ["-q", "-r", prod3MFURL.path, "3D"]
+        try zipProc.run()
+        zipProc.waitUntilExit()
+        #expect(zipProc.terminationStatus == 0)
+
+        let diskProv = DownloadProvenanceService.read3MFMetadataProvenance(at: prod3MFURL)
+        #expect(diskProv.sourceURL == "https://makerworld.com/en/models/1200654#profileId-823307567")
+        #expect(diskProv.designer == "Cadel")
+        #expect(diskProv.license == "Standard Digital File License")
+
+        // 2. Trailing CopyRight="[]" placeholder is ignored when License is absent
+        let placeholderXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter">
+          <metadata name="Designer">Cadel</metadata>
+          <resources />
+          <build />
+          <metadata name="CopyRight">[]</metadata>
+          <metadata name="DesignModelId">US273db9fa6fc3b1</metadata>
+          <metadata name="DesignProfileId">823307567</metadata>
+        </model>
+        """
+        let placeholderProv = DownloadProvenanceService.extractProvenance(from3MFModelHeader: placeholderXML)
+        #expect(placeholderProv.sourceURL == nil)
+        #expect(placeholderProv.designer == "Cadel")
+        #expect(placeholderProv.license == nil)
+
+        // 3. Manual refresh repairs corrupted cross-site provenance (e.g. stale Thingiverse URL/designer on a MakerWorld file)
+        let repaired = DownloadProvenanceService.resolveManualRefresh(
+            currentSourceURL: "https://www.thingiverse.com/thing:932461",
+            currentDesigner: "CreativeTools",
+            currentLicense: nil,
+            refreshed: DownloadProvenance(
+                sourceURL: "https://makerworld.com/",
+                designer: "Cadel",
+                license: "Standard Digital File License"
+            )
+        )
+        #expect(repaired.didChange == true)
+        #expect(repaired.sourceURL == "https://makerworld.com/")
+        #expect(repaired.designer == "Cadel")
+        #expect(repaired.license == "Standard Digital File License")
+
+        // 4. Manual refresh does NOT downgrade a specific URL on the same site back to a bare homepage
+        let preserved = DownloadProvenanceService.resolveManualRefresh(
+            currentSourceURL: "https://makerworld.com/en/models/123456-lich-king",
+            currentDesigner: "Cadel",
+            currentLicense: "Standard Digital File License",
+            refreshed: DownloadProvenance(
+                sourceURL: "https://makerworld.com/",
+                designer: "Cadel",
+                license: "Standard Digital File License"
+            )
+        )
+        #expect(preserved.didChange == false)
+        #expect(preserved.sourceURL == "https://makerworld.com/en/models/123456-lich-king")
+    }
+
     // MARK: - Model & Group Deletion
 
     @Test("ModelDeletionRequest formats Move to Trash confirmation copy accurately for single, group, multi-select, and missing files")

@@ -280,6 +280,7 @@ struct InspectorPaneView: View {
                         watchedFolderPaths: watchedFolderPaths,
                         labelWidth: Self.inspectorLabelWidth
                     )
+                    .id(item.filePath)
 
                     Divider()
 

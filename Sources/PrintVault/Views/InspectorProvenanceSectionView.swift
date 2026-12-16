@@ -6,17 +6,34 @@ struct InspectorProvenanceSectionView: View {
     @Bindable var item: PrintFileItem
     let containingGroupTitle: String?
     let watchedFolderPaths: [String]
-    var labelWidth: CGFloat = 92
+    var labelWidth: CGFloat
 
     @AppStorage("PrintVault.Inspector.ProvenanceExpanded") private var isExpanded: Bool = true
-    @State private var sourceURLDraft: String = ""
-    @State private var designerDraft: String = ""
-    @State private var licenseDraft: String = ""
+    @State private var boundItemPath: String
+    @State private var sourceURLDraft: String
+    @State private var designerDraft: String
+    @State private var licenseDraft: String
     @State private var provenanceFeedback: String?
     @State private var isRefreshingFromDisk: Bool = false
     @State private var refreshTask: Task<Void, Never>?
     @State private var debouncedSaveTask: Task<Void, Never>?
     @State private var hasPendingSave: Bool = false
+
+    init(
+        item: PrintFileItem,
+        containingGroupTitle: String?,
+        watchedFolderPaths: [String],
+        labelWidth: CGFloat = 92
+    ) {
+        self.item = item
+        self.containingGroupTitle = containingGroupTitle
+        self.watchedFolderPaths = watchedFolderPaths
+        self.labelWidth = labelWidth
+        _boundItemPath = State(initialValue: item.filePath)
+        _sourceURLDraft = State(initialValue: item.sourceURL ?? "")
+        _designerDraft = State(initialValue: item.designer ?? "")
+        _licenseDraft = State(initialValue: item.license ?? "")
+    }
 
     var body: some View {
         let validSourceURL = item.resolvedSourceURL
@@ -188,9 +205,18 @@ struct InspectorProvenanceSectionView: View {
     }
 
     private func handleItemChanged() {
-        flushPendingSave()
+        // Never write the previous item's drafts onto the newly selected item.
+        // Any edits to the previous item were already applied to that model object
+        // by persist*Change; only flush the context save if one was pending.
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
+        if hasPendingSave {
+            hasPendingSave = false
+            saveChanges()
+        }
         cancelRefresh()
         provenanceFeedback = nil
+        boundItemPath = item.filePath
         syncDraftsFromItem()
     }
 
@@ -239,6 +265,7 @@ struct InspectorProvenanceSectionView: View {
     }
 
     private func persistSourceURLChange(_: String, _ newValue: String) {
+        guard boundItemPath == item.filePath else { return }
         let normalized = normalizedOptionalText(newValue)
         guard item.sourceURL != normalized else { return }
         item.sourceURL = normalized
@@ -246,6 +273,7 @@ struct InspectorProvenanceSectionView: View {
     }
 
     private func persistDesignerChange(_: String, _ newValue: String) {
+        guard boundItemPath == item.filePath else { return }
         let normalized = normalizedOptionalText(newValue)
         guard item.designer != normalized else { return }
         item.designer = normalized
@@ -253,6 +281,7 @@ struct InspectorProvenanceSectionView: View {
     }
 
     private func persistLicenseChange(_: String, _ newValue: String) {
+        guard boundItemPath == item.filePath else { return }
         let normalized = normalizedOptionalText(newValue)
         guard item.license != normalized else { return }
         item.license = normalized
@@ -272,6 +301,14 @@ struct InspectorProvenanceSectionView: View {
     private func flushPendingSave() {
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
+
+        guard boundItemPath == item.filePath else {
+            if hasPendingSave {
+                hasPendingSave = false
+                saveChanges()
+            }
+            return
+        }
 
         let normalizedURL = normalizedOptionalText(sourceURLDraft)
         let normalizedDesigner = normalizedOptionalText(designerDraft)
@@ -329,34 +366,23 @@ struct InspectorProvenanceSectionView: View {
             return
         }
 
-        var updated = false
-        if let url = provenance.sourceURL {
-            let currentBlank = item.sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
-            let upgradesBareOrigin = DownloadProvenanceService.isBareOriginURL(item.sourceURL)
-                && !DownloadProvenanceService.isBareOriginURL(url)
-            if currentBlank || upgradesBareOrigin || (item.sourceURL != url && !DownloadProvenanceService.isBareOriginURL(url)) {
-                item.sourceURL = url
-                sourceURLDraft = url
-                updated = true
-            }
-        }
-        if let designer = provenance.designer,
-           (item.designer?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
-            item.designer = designer
-            designerDraft = designer
-            updated = true
-        }
-        if let license = provenance.license,
-           (item.license?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
-            item.license = license
-            licenseDraft = license
-            updated = true
-        }
+        let merged = DownloadProvenanceService.resolveManualRefresh(
+            currentSourceURL: item.sourceURL,
+            currentDesigner: item.designer,
+            currentLicense: item.license,
+            refreshed: provenance
+        )
 
-        if updated {
+        if merged.didChange {
+            item.sourceURL = merged.sourceURL
+            sourceURLDraft = merged.sourceURL ?? ""
+            item.designer = merged.designer
+            designerDraft = merged.designer ?? ""
+            item.license = merged.license
+            licenseDraft = merged.license ?? ""
             do {
                 try modelContext.save()
-                provenanceFeedback = "Updated download provenance from macOS metadata."
+                provenanceFeedback = "Updated download provenance from disk metadata."
             } catch {
                 provenanceFeedback = "Could not save provenance: \(error.localizedDescription)"
             }
