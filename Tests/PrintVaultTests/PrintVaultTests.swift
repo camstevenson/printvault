@@ -3,6 +3,7 @@ import AppKit
 import SwiftUI
 import Testing
 import SwiftData
+import SceneKit
 import simd
 @testable import PrintVault
 
@@ -664,11 +665,14 @@ struct PrintVaultTests {
         #expect(try ctx.fetch(FetchDescriptor<PrintCategory>()).count == PrintCategory.defaultSeeds.count)
     }
 
-    @Test("VLM prompt embeds physical dimensions, geometry stats, and existing categories")
+    @Test("VLM prompt embeds context, avoids part-noun/confidence leakage, and instructs referencing project/set names")
     func vlmPromptConstruction() {
         let prompt = VLMCategorizerService.buildClassificationPrompt(
-            fileName: "compromise.stl",
-            parentFolder: "Downloads",
+            fileName: "Alice_2_L.stl",
+            parentFolder: "Name Letters",
+            groupTitle: "Alice",
+            groupPartCount: 5,
+            siblingPartNames: ["Alice_1_A", "Alice_3_I", "Alice_4_C", "Alice_5_E"],
             dimensions: "75.2 × 113.3 × 31.1 mm",
             volumeCm3: 7.48,
             surfaceAreaCm2: 92.4,
@@ -680,7 +684,73 @@ struct PrintVaultTests {
         #expect(prompt.contains("75.2 × 113.3 × 31.1 mm"))
         #expect(prompt.contains("7.48 cm³"))
         #expect(prompt.contains("Functional Parts, Miniatures & Figurines"))
-        #expect(prompt.contains("ignore cryptic or meaningless filenames"))
+        #expect(prompt.contains("- Filename: Alice_2_L.stl"))
+        #expect(prompt.contains("- Project folder: Name Letters"))
+        #expect(prompt.contains("- Model set: \"Alice\" (5 files; other files in set: Alice_1_A, Alice_3_I, Alice_4_C, Alice_5_E)"))
+        #expect(prompt.contains("explicitly include that name in the summary"))
+        #expect(prompt.contains("Cross-check the 3D shape against readable labels in the filename"))
+        // Guard against prompt-example leakage that previously poisoned small 3B VLM outputs
+        #expect(!prompt.contains("handle, clip, lid, wall, or base"))
+        #expect(!prompt.contains("\"confidence\": 0.85"))
+        #expect(!prompt.contains("- Multi-part assembly:"))
+    }
+
+    @Test("VLM parseSuggestion strips generic/format noise tags and cleans quoted summaries")
+    @MainActor
+    func vlmTagNoiseFilteringAndSummaryCleanup() {
+        let categories = PrintCategory.defaultSeeds.enumerated().map { idx, seed in
+            PrintCategory(name: seed.name, iconName: seed.icon, colorHex: seed.hex, sortOrder: idx)
+        }
+
+        let raw = """
+        {
+          "category": "Miniatures & Figurines",
+          "isNewCategory": false,
+          "confidence": 0.91,
+          "tags": ["Alice", "#Letter", "model", "component", "3d-print", "stl", "name-letters"],
+          "summary": "\\"3D letter 'L' from the 'Alice' Name Letters set.\\""
+        }
+        """
+        let suggestion = VLMCategorizerService.parseSuggestion(
+            from: raw,
+            itemFilePath: "/tmp/Name Letters/Alice_2_L.stl",
+            fileName: "Alice_2_L.stl",
+            existingCategories: categories,
+            allowNewCategories: false,
+            confidenceThreshold: 0.78,
+            elapsedSeconds: 0.5
+        )
+        #expect(suggestion.errorMessage == nil)
+        #expect(suggestion.tags == ["alice", "letter", "name-letters"])
+        #expect(suggestion.summary == "3D letter 'L' from the 'Alice' Name Letters set.")
+    }
+
+    @Test("ThumbnailService uses steep front-elevated VLM camera for flat models and isometric view for tall 3D models")
+    func vlmFlatModelCameraFraming() {
+        // Flat extruded letter lying on XZ plane (40×6×50 mm)
+        let flatVLM = ThumbnailService.cameraPlacement(
+            boundingBoxMin: SCNVector3(-20, 0, -25),
+            boundingBoxMax: SCNVector3(20, 6, 25),
+            neutralClayStyle: true
+        )
+        #expect(flatVLM.usedFlatTopView == true)
+        #expect(flatVLM.position.y > flatVLM.position.z * 2.0)
+
+        // Normal UI thumbnail keeps standard isometric view
+        let flatThumb = ThumbnailService.cameraPlacement(
+            boundingBoxMin: SCNVector3(-20, 0, -25),
+            boundingBoxMax: SCNVector3(20, 6, 25),
+            neutralClayStyle: false
+        )
+        #expect(flatThumb.usedFlatTopView == false)
+
+        // Tall 3D figurine (30×80×30 mm) keeps isometric view even in VLM clay mode
+        let tallVLM = ThumbnailService.cameraPlacement(
+            boundingBoxMin: SCNVector3(-15, 0, -15),
+            boundingBoxMax: SCNVector3(15, 80, 15),
+            neutralClayStyle: true
+        )
+        #expect(tallVLM.usedFlatTopView == false)
     }
 
     @Test("VLM project context unwraps archive/print-variant folders, omits generic roots, and embeds sibling assembly hints")
@@ -745,7 +815,7 @@ struct PrintVaultTests {
         #expect(prompt.contains("- Filename: Handle.stl"))
         #expect(prompt.contains("- Project folder: Baby Sword Rattle"))
         #expect(prompt.contains("- Collection folder: Toys"))
-        #expect(prompt.contains("Part of a 6-part model \"Baby Sword Rattle\" (sibling parts: Blade_2, Jewel, Pommel)"))
+        #expect(prompt.contains("- Model set: \"Baby Sword Rattle\" (6 files; other files in set: Blade_2, Jewel, Pommel)"))
     }
 
     // MARK: - Smart Multi-Part Model Grouping

@@ -676,7 +676,8 @@ private struct SuggestionRowView: View {
                         Text(suggestion.summary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .help(suggestion.summary)
                     }
                     if !suggestion.tags.isEmpty {
                         HStack(spacing: 4) {

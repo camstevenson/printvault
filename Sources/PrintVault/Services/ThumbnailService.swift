@@ -39,7 +39,6 @@ private actor OffscreenThumbnailRenderer {
         let dy = Float(maxB.y - minB.y)
         let dz = Float(maxB.z - minB.z)
         let maxSpan = max(max(dx, dy), max(dz, 1.0))
-        let midY = Float(minB.y + maxB.y) * 0.5
 
         let cameraNode = SCNNode()
         let camera = SCNCamera()
@@ -48,9 +47,13 @@ private actor OffscreenThumbnailRenderer {
         camera.fieldOfView = 38
         cameraNode.camera = camera
 
-        let dist = maxSpan * 1.85
-        cameraNode.position = SCNVector3(CGFloat(dist * 0.78), CGFloat(midY + dist * 0.62), CGFloat(dist * 0.85))
-        cameraNode.look(at: SCNVector3(0, CGFloat(midY * 0.85), 0))
+        let framing = ThumbnailService.cameraPlacement(
+            boundingBoxMin: minB,
+            boundingBoxMax: maxB,
+            neutralClayStyle: neutralClayStyle
+        )
+        cameraNode.position = framing.position
+        cameraNode.look(at: framing.lookAt)
         scene.rootNode.addChildNode(cameraNode)
 
         // Balanced 3-point studio lighting (no autoenablesDefaultLighting blowout)
@@ -255,6 +258,48 @@ public final class ThumbnailService {
         }
         memoryCache.setObject(image, forKey: fullKey as NSString)
         latestKeyByPathAndSize[lookupKey] = fullKey
+    }
+
+    /// Computes camera placement for offscreen renders.
+    /// For neutral VLM renders of flat/low-profile models (e.g. extruded letters, plaques, signs, coasters, tiles),
+    /// uses a steeper front-elevated view (~69°) so silhouettes remain upright and legible while still showing 3D depth.
+    public nonisolated static func cameraPlacement(
+        boundingBoxMin minB: SCNVector3,
+        boundingBoxMax maxB: SCNVector3,
+        neutralClayStyle: Bool
+    ) -> (position: SCNVector3, lookAt: SCNVector3, usedFlatTopView: Bool) {
+        let dx = Float(maxB.x - minB.x)
+        let dy = Float(maxB.y - minB.y)
+        let dz = Float(maxB.z - minB.z)
+        let maxSpan = max(max(dx, dy), max(dz, 1.0))
+        let midX = Float(minB.x + maxB.x) * 0.5
+        let midY = Float(minB.y + maxB.y) * 0.5
+        let midZ = Float(minB.z + maxB.z) * 0.5
+        let dist = maxSpan * 1.85
+
+        let horizontalSpan = max(dx, dz)
+        let isFlatOnPlate = neutralClayStyle && horizontalSpan > 0 && dy < horizontalSpan * 0.35
+        if isFlatOnPlate {
+            return (
+                position: SCNVector3(
+                    CGFloat(midX + dist * 0.08),
+                    CGFloat(midY + dist * 1.22),
+                    CGFloat(midZ + dist * 0.45)
+                ),
+                lookAt: SCNVector3(CGFloat(midX), CGFloat(midY), CGFloat(midZ)),
+                usedFlatTopView: true
+            )
+        }
+
+        return (
+            position: SCNVector3(
+                CGFloat(midX + dist * 0.78),
+                CGFloat(midY + dist * 0.62),
+                CGFloat(midZ + dist * 0.85)
+            ),
+            lookAt: SCNVector3(CGFloat(midX), CGFloat(midY * 0.85), CGFloat(midZ)),
+            usedFlatTopView: false
+        )
     }
 
     /// Renders a clean 384×384 neutral clay-gray studio PNG for Vision-Language Model classification

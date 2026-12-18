@@ -761,7 +761,7 @@ public final class VLMCategorizerService {
                 "format": "json",
                 "options": [
                     "temperature": 0.1,
-                    "num_predict": 220
+                    "num_predict": 256
                 ],
                 "messages": [
                     [
@@ -805,7 +805,7 @@ public final class VLMCategorizerService {
             let payload: [String: Any] = [
                 "model": config.selectedModel,
                 "temperature": 0.1,
-                "max_tokens": 220,
+                "max_tokens": 256,
                 "messages": [
                     [
                         "role": "user",
@@ -868,49 +868,64 @@ public final class VLMCategorizerService {
             : existingCategories.joined(separator: ", ")
 
         let categoryRule = allowNewCategories
-            ? "Choose the best matching category from the list above using its EXACT spelling and capitalization (never return hyphenated or underscored slugs like 'functional-parts'). Only if the object clearly belongs to a distinct niche not covered (e.g. Keycaps, Tabletop Terrain, Board Games, Jewelry), propose a concise 1–3 word Title Case category name and set \"isNewCategory\": true."
+            ? "Choose the best matching category from the list above using its EXACT spelling and capitalization (never return hyphenated or underscored slugs). Only if the model clearly belongs to a distinct niche not covered above, propose a concise 1–3 word Title Case category name and set \"isNewCategory\": true."
             : "You MUST choose the single best matching category strictly from this list using its EXACT spelling: [\(categoryList)]. Set \"isNewCategory\": false."
 
-        var metricsLines: [String] = []
-        if dimensions != "—" { metricsLines.append("- Dimensions: \(dimensions)") }
-        if volumeCm3 > 0 { metricsLines.append(String(format: "- Mesh Volume: %.2f cm³", volumeCm3)) }
-        if surfaceAreaCm2 > 0 { metricsLines.append(String(format: "- Surface Area: %.1f cm²", surfaceAreaCm2)) }
-        if triangleCount > 0 { metricsLines.append("- Triangles: \(triangleCount)") }
-        if subModelCount > 1 { metricsLines.append("- Sub-Models on plate: \(subModelCount)") }
-        metricsLines.append("- Filename: \(fileName)")
+        var contextLines: [String] = []
+        contextLines.append("- Filename: \(fileName)")
         if !parentFolder.isEmpty {
-            metricsLines.append("- Project folder: \(parentFolder)")
+            contextLines.append("- Project folder: \(parentFolder)")
         }
         if let ancestorFolder, !ancestorFolder.isEmpty {
-            metricsLines.append("- Collection folder: \(ancestorFolder)")
+            contextLines.append("- Collection folder: \(ancestorFolder)")
         }
         if groupPartCount > 1 {
             let groupLabel = (groupTitle?.isEmpty == false ? groupTitle! : parentFolder)
             let siblingSnippet = siblingPartNames.isEmpty
                 ? ""
-                : " (sibling parts: \(siblingPartNames.joined(separator: ", ")))"
-            metricsLines.append("- Multi-part assembly: Part of a \(groupPartCount)-part model \"\(groupLabel)\"\(siblingSnippet)")
+                : "; other files in set: \(siblingPartNames.joined(separator: ", "))"
+            if !groupLabel.isEmpty {
+                contextLines.append("- Model set: \"\(groupLabel)\" (\(groupPartCount) files\(siblingSnippet))")
+            } else {
+                contextLines.append("- Model set: \(groupPartCount) related files\(siblingSnippet)")
+            }
+        }
+        if dimensions != "—" {
+            contextLines.append("- Dimensions: \(dimensions)")
+        }
+        var geometryParts: [String] = []
+        if volumeCm3 > 0 { geometryParts.append(String(format: "Volume %.2f cm³", volumeCm3)) }
+        if surfaceAreaCm2 > 0 { geometryParts.append(String(format: "Surface Area %.1f cm²", surfaceAreaCm2)) }
+        if triangleCount > 0 { geometryParts.append("Triangles \(triangleCount)") }
+        if subModelCount > 1 { geometryParts.append("Sub-Models on plate \(subModelCount)") }
+        if !geometryParts.isEmpty {
+            contextLines.append("- Geometry: \(geometryParts.joined(separator: ", "))")
         }
 
         return """
-        You are classifying a 3D printable model from its neutral-gray 3D studio render, physical geometry metadata, and enclosing project context.
-        Combine the visual 3D shape, physical scale in millimeters, and any meaningful project folder or multi-part assembly context. When an individual part (such as a handle, clip, lid, wall, or base) belongs to a named multi-part project, classify it under the overall model's category rather than as an isolated generic part; ignore cryptic or meaningless filenames.
+        You are classifying and describing a 3D printable model from its neutral-gray 3D studio render, physical scale, and project context.
 
-        Model metadata:
-        \(metricsLines.joined(separator: "\n"))
+        Model context:
+        \(contextLines.joined(separator: "\n"))
 
         Available categories: [\(categoryList)]
         \(categoryRule)
 
-        Respond ONLY with a single valid JSON object (no markdown, no extra commentary) with these exact keys:
+        Rules:
+        1. Category: Combine the 3D shape, physical scale in mm, and project/set context. When this file is one piece of a named project or model set, classify it under the overall project's category rather than as an isolated generic piece.
+        2. Naming & accuracy: Use meaningful names, series/project titles, and explicit piece labels (such as a specific letter, number, character, or part name) from the Filename, Project folder, Collection folder, and Model set. Cross-check the 3D shape against readable labels in the filename so you identify the exact piece accurately; ignore only meaningless export noise (random IDs, hashes, or version codes).
+        3. Summary: Write one concise, specific sentence (about 6–18 words) clearly stating what this exact piece is. Whenever a meaningful project, series, or set name is present in the filename, Project folder, Collection folder, or Model set, explicitly include that name in the summary along with this file's specific piece or role. Never write vague boilerplate like "A functional part of a multi-part model/assembly" or "likely an accessory or component", and never invent an unrelated mechanical function not clearly shown.
+        4. Tags: Return 2 to 4 short lowercase tags specific to this model (include the project/series name and subject when meaningful). Never use generic filler tags like "component", "accessory", "part", "model", or "3d-print".
+        5. Confidence: Output a calibrated number from 0.0 to 1.0 reflecting how certain you are in the category.
+
+        Respond ONLY with a single valid JSON object (no markdown, no extra text) using these exact keys:
         {
-          "category": "<category name>",
+          "category": "<exact category name>",
           "isNewCategory": false,
-          "confidence": 0.85,
-          "tags": ["tag1", "tag2", "tag3"],
-          "summary": "One concise sentence describing what this 3D print model is."
+          "confidence": <number from 0.0 to 1.0>,
+          "tags": ["<tag>", "..."],
+          "summary": "<one concise specific sentence>"
         }
-        Rules for tags: 2 to 4 short lowercase descriptive tags (e.g. "gargoyle", "plumbing", "keycap", "terrain", "bracket").
         """
     }
 
@@ -979,22 +994,33 @@ public final class VLMCategorizerService {
             isNew = false
         }
 
-        // Clean & deduplicate tags (max 5)
+        // Clean, lowercase, deduplicate, and strip format/filler noise tags (max 5)
+        let formatNoiseTags: Set<String> = [
+            "stl", "3mf", "3d", "3d-print", "3d-printed", "3d-model", "3dprint", "3dprinted", "file", "mesh", "object"
+        ]
+        let genericFillerTags: Set<String> = [
+            "component", "accessory", "part", "model", "piece"
+        ]
         var seenTags = Set<String>()
-        var cleanTags: [String] = []
+        var specificTags: [String] = []
+        var fallbackFillerTags: [String] = []
         for rawTag in (parsed.tags ?? []) {
             let cleaned = rawTag
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "#", with: "")
+                .lowercased()
             guard cleaned.count >= 2, cleaned.count <= 28 else { continue }
-            let key = cleaned.lowercased()
-            if seenTags.insert(key).inserted {
-                cleanTags.append(cleaned)
+            guard !formatNoiseTags.contains(cleaned) else { continue }
+            guard seenTags.insert(cleaned).inserted else { continue }
+            if genericFillerTags.contains(cleaned) {
+                fallbackFillerTags.append(cleaned)
+            } else {
+                specificTags.append(cleaned)
             }
-            if cleanTags.count >= 5 { break }
         }
+        let cleanTags = Array((specificTags.isEmpty ? fallbackFillerTags : specificTags).prefix(5))
 
-        let summary = (parsed.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let summary = Self.cleanSummary(parsed.summary ?? "")
         let autoCheck = finalCategoryName != "Uncategorized" && confidence >= min(confidenceThreshold, 0.55)
 
         return VLMCategorizationSuggestion(
@@ -1010,6 +1036,15 @@ public final class VLMCategorizerService {
             elapsedSeconds: elapsedSeconds,
             errorMessage: nil
         )
+    }
+
+    private nonisolated static func cleanSummary(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip redundant surrounding quotation marks sometimes emitted by small local VLMs
+        if text.count >= 2 && text.hasPrefix("\"") && text.hasSuffix("\"") {
+            text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
     }
 
     /// Normalizes category names so slugified VLM outputs (e.g. "functional-parts", "functional_parts",
