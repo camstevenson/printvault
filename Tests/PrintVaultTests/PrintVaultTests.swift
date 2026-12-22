@@ -990,6 +990,156 @@ struct PrintVaultTests {
         #expect(towerGroup?.items.count == 3)
     }
 
+    @Test("ModelGroupingService groups multi-level project folders across filament color, test, print-variant, deep wrapper, and custom sub-assembly subfolders")
+    @MainActor
+    func groupingMultiLevelProjectFolders() throws {
+        let watched = ["/Users/tester/Desktop/models"]
+        let minisCat = PrintCategory(name: "Miniatures & Figurines", sortOrder: 0)
+        let funcCat = PrintCategory(name: "Functional Parts", sortOrder: 1)
+        let decorCat = PrintCategory(name: "Home & Decor", sortOrder: 2)
+
+        // 1. `tinyengineer` multi-level color & test subfolders with mixed VLM categories (27 parts across gold/, black/, test/)
+        let tinyGold = [
+            "DeskPad.3mf", "LampCap.3mf", "LampBase.3mf", "LampButton.3mf",
+            "Head.3mf", "LaptopCase.3mf", "Mug.3mf", "BellyJoint.3mf",
+            "Chest.3mf", "Bell.3mf", "Hat.3mf", "AiEmblem.3mf"
+        ].map { makeTestItem(path: "/Users/tester/Desktop/models/tinyengineer/gold/\($0)", category: decorCat) }
+
+        let tinyBlack = [
+            "Neck.3mf", "BottomCover.3mf", "Belly.3mf", "Chair.3mf",
+            "SeatRight.3mf", "ForearmRight.3mf", "LaptopScreen.3mf", "SeatLeft.3mf",
+            "Coffee.3mf", "ForearmLeft.3mf", "UpperArm.3mf", "Desk.3mf", "DeskTop.3mf"
+        ].map { makeTestItem(path: "/Users/tester/Desktop/models/tinyengineer/black/\($0)", category: minisCat) }
+
+        let tinyTest = [
+            "ServoSizingTester.3mf", "ScrewSizingTest.3mf"
+        ].map { makeTestItem(path: "/Users/tester/Desktop/models/tinyengineer/test/\($0)", category: funcCat) }
+
+        // 2. Print-variant subfolders (`FDM_Multi_Color/` + `FDM_Monochrome/`) collapse under `Foldable_Terrain_Sample`
+        let terrainMulti = [
+            "Armored_Sample.3mf", "Armored_Sample_Floor_A.3mf", "Armored_Sample_Floor_B.3mf"
+        ].map { makeTestItem(path: "/Users/tester/Desktop/models/Foldable_Terrain_Sample/FDM_Multi_Color/\($0)", category: minisCat) }
+        let terrainMono = [
+            "Armored_Sample.stl", "Armored_Sample_Floor_A.stl", "Armored_Sample_Floor_B.stl"
+        ].map { makeTestItem(path: "/Users/tester/Desktop/models/Foldable_Terrain_Sample/FDM_Monochrome/\($0)", category: minisCat) }
+
+        // 3. 3-level custom sub-assembly folders (`IronMan_Mark85/Armor/Upper/`, `Armor/Lower/`, `Helmet/`)
+        let ironMan = [
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Armor/Upper/Chest.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Armor/Upper/Back.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Armor/Lower/Pelvis.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Armor/Lower/ThighLeft.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Helmet/Faceplate.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Helmet/Jaw.stl", category: minisCat)
+        ]
+
+        // 4. 4-level wrapper chain (`MyBot/v2/STLs/presupported/plate_1/` + `plate_2/`)
+        let deepWrappers = [
+            makeTestItem(path: "/Users/tester/Desktop/models/MyBot/v2/STLs/presupported/plate_1/chassis.stl", category: funcCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/MyBot/v2/STLs/presupported/plate_2/sensor_lid.stl", category: funcCat)
+        ]
+
+        let allItems = tinyGold + tinyBlack + tinyTest + terrainMulti + terrainMono + ironMan + deepWrappers
+        let entries = ModelGroupingService.groupItems(allItems, watchedFolderPaths: watched)
+
+        let groups: [ModelGroup] = entries.compactMap { if case .group(let g) = $0 { return g } else { return nil } }
+        let singles: [PrintFileItem] = entries.compactMap { if case .single(let item) = $0 { return item } else { return nil } }
+
+        #expect(singles.isEmpty)
+        #expect(groups.count == 4)
+
+        let tinyGroup = try #require(groups.first { $0.title == "Tinyengineer" })
+        #expect(tinyGroup.items.count == 27)
+        #expect(tinyGroup.reason == .projectFolder)
+        #expect(tinyGroup.containerFolderURL.path == "/Users/tester/Desktop/models/tinyengineer")
+
+        let terrainGroup = groups.first { $0.title == "Foldable Terrain Sample" }
+        #expect(terrainGroup?.items.count == 6)
+
+        let ironManGroup = groups.first { $0.title == "IronMan Mark85" }
+        #expect(ironManGroup?.items.count == 6)
+
+        let botGroup = groups.first { $0.title == "MyBot" }
+        #expect(botGroup?.items.count == 2)
+
+        // VLM project context also unwraps filament color & test subfolders to `Tinyengineer`
+        let goldCtx = ModelGroupingService.meaningfulProjectContext(
+            for: URL(fileURLWithPath: "/Users/tester/Desktop/models/tinyengineer/gold/DeskPad.3mf"),
+            watchedFolderPaths: watched
+        )
+        #expect(goldCtx.projectFolder == "Tinyengineer")
+        #expect(goldCtx.ancestorFolder == nil)
+    }
+
+    @Test("ModelGroupingService preserves independent models inside multi-level packs, nested archives, and collection folders")
+    @MainActor
+    func groupingMultiLevelAvoidsCollapsingCollectionsAndNestedArchives() {
+        let watched = ["/Users/tester/Desktop/models"]
+        let minisCat = PrintCategory(name: "Miniatures & Figurines", sortOrder: 0)
+        let funcCat = PrintCategory(name: "Functional Parts", sortOrder: 1)
+
+        // 1. Multi-level miniature pack (`FreeMiniPack_All/.../1-Heroes/`) with single-file 3MF folders and multi-file STL folders
+        let hero3mfA = makeTestItem(path: "/Users/tester/Desktop/models/free-minis-fdm/FreeMiniPack_All/FreeMiniPack_All_3mf/1-Heroes/DorotheaThorn_32mm_3mf/DorotheaThorn_32mm_3mf.3mf", category: minisCat)
+        let hero3mfB = makeTestItem(path: "/Users/tester/Desktop/models/free-minis-fdm/FreeMiniPack_All/FreeMiniPack_All_3mf/1-Heroes/YorickManAtArms_32mm_3mf/YorickManAtArms_32mm_3mf.3mf", category: minisCat)
+
+        let heroStlA1 = makeTestItem(path: "/Users/tester/Desktop/models/free-minis-fdm/FreeMiniPack_All/FreeMiniPack_All_Unsupported/1-Heroes/DorotheaThorn_32mm_Unsupported/DorotheaThorn_32mm.stl", category: minisCat)
+        let heroStlA2 = makeTestItem(path: "/Users/tester/Desktop/models/free-minis-fdm/FreeMiniPack_All/FreeMiniPack_All_Unsupported/1-Heroes/DorotheaThorn_32mm_Unsupported/DorotheaThorn_32mm_Base.stl", category: minisCat)
+        let heroStlB1 = makeTestItem(path: "/Users/tester/Desktop/models/free-minis-fdm/FreeMiniPack_All/FreeMiniPack_All_Unsupported/1-Heroes/YorickManAtArms_32mm_Unsupported/YorickManAtArms_32mm_FDM.stl", category: minisCat)
+        let heroStlB2 = makeTestItem(path: "/Users/tester/Desktop/models/free-minis-fdm/FreeMiniPack_All/FreeMiniPack_All_Unsupported/1-Heroes/YorickManAtArms_32mm_Unsupported/YorickManAtArms_32mm_Base_FDM.stl", category: minisCat)
+
+        // 2. Accidental nested Thingiverse archive inside another Thingiverse archive
+        let helmet1 = makeTestItem(path: "/Users/tester/Desktop/models/Space blasphemous inquisitor helmets - 6147201/files/blasphemous_1.stl", category: minisCat)
+        let helmet2 = makeTestItem(path: "/Users/tester/Desktop/models/Space blasphemous inquisitor helmets - 6147201/files/blasphemous_2.stl", category: minisCat)
+        let nestedStick = makeTestItem(path: "/Users/tester/Desktop/models/Space blasphemous inquisitor helmets - 6147201/MX keycap painting stick - 3240898/files/Keycap_painting_Holder.stl", category: funcCat)
+
+        // 3. Collection folder containing two distinct multi-level projects (`Castle` and `Tavern`)
+        let castle1 = makeTestItem(path: "/Users/tester/Desktop/models/Tabletop_Collection/Castle/Walls/castle_wall.stl", category: minisCat)
+        let castle2 = makeTestItem(path: "/Users/tester/Desktop/models/Tabletop_Collection/Castle/Towers/castle_tower.stl", category: minisCat)
+        let tavern1 = makeTestItem(path: "/Users/tester/Desktop/models/Tabletop_Collection/Tavern/Roof/tavern_roof.stl", category: minisCat)
+        let tavern2 = makeTestItem(path: "/Users/tester/Desktop/models/Tabletop_Collection/Tavern/Door/tavern_door.stl", category: minisCat)
+
+        // 4. Unrelated items across category subfolders and a top-level color folder directly inside watched root
+        let mixedCatA = makeTestItem(path: "/Users/tester/Desktop/models/MyRandomCollection/Dragons/smaug.stl", category: minisCat)
+        let mixedCatB = makeTestItem(path: "/Users/tester/Desktop/models/MyRandomCollection/Tools/wrench.stl", category: funcCat)
+        let rootColorA = makeTestItem(path: "/Users/tester/Desktop/models/Black/dragon.stl", category: minisCat)
+        let rootColorB = makeTestItem(path: "/Users/tester/Desktop/models/Black/phone_stand.stl", category: funcCat)
+
+        let entries = ModelGroupingService.groupItems(
+            [
+                hero3mfA, hero3mfB,
+                heroStlA1, heroStlA2, heroStlB1, heroStlB2,
+                helmet1, helmet2, nestedStick,
+                castle1, castle2, tavern1, tavern2,
+                mixedCatA, mixedCatB, rootColorA, rootColorB
+            ],
+            watchedFolderPaths: watched
+        )
+
+        let groups: [ModelGroup] = entries.compactMap { if case .group(let g) = $0 { return g } else { return nil } }
+        let singles: [PrintFileItem] = entries.compactMap { if case .single(let item) = $0 { return item } else { return nil } }
+
+        // Expected 5 groups: DorotheaThorn 32mm (2), YorickManAtArms 32mm (2), Space blasphemous inquisitor helmets (2), Castle (2), Tavern (2)
+        // Expected 7 singles: hero3mfA, hero3mfB, nestedStick, mixedCatA, mixedCatB, rootColorA, rootColorB
+        #expect(groups.count == 5)
+        #expect(singles.count == 7)
+
+        let groupTitles = Set(groups.map(\.title))
+        #expect(groupTitles.contains("DorotheaThorn 32mm"))
+        #expect(groupTitles.contains("YorickManAtArms 32mm"))
+        #expect(groupTitles.contains("Space blasphemous inquisitor helmets"))
+        #expect(groupTitles.contains("Castle"))
+        #expect(groupTitles.contains("Tavern"))
+
+        let singlePaths = Set(singles.map(\.filePath))
+        #expect(singlePaths.contains(hero3mfA.filePath))
+        #expect(singlePaths.contains(hero3mfB.filePath))
+        #expect(singlePaths.contains(nestedStick.filePath))
+        #expect(singlePaths.contains(mixedCatA.filePath))
+        #expect(singlePaths.contains(mixedCatB.filePath))
+        #expect(singlePaths.contains(rootColorA.filePath))
+        #expect(singlePaths.contains(rootColorB.filePath))
+    }
+
     // MARK: - Regression Tests for Concurrency, Process Safety & Data Flows
 
     @Test("SlicerService URL template percent-encodes &, =, and + so category names do not split query params")

@@ -290,8 +290,7 @@ struct ModelGroupCardView: View {
         Divider()
 
         Button {
-            let folderURL = group.primaryItem.fileURL.deletingLastPathComponent()
-            NSWorkspace.shared.open(folderURL)
+            NSWorkspace.shared.open(group.containerFolderURL)
         } label: {
             Label("Reveal Folder in Finder", systemImage: "folder")
         }
