@@ -412,6 +412,33 @@ public enum ModelGroupingService {
             return a.folderPath < b.folderPath
         }
 
+        func hasClaimedAncestor(of childPath: String, below ancestorPath: String) -> Bool {
+            var current = URL(fileURLWithPath: childPath)
+            for _ in 0..<12 {
+                let norm = normalizeDirPath(current.path)
+                if norm == ancestorPath || norm == "/" { return false }
+                if claimedProjectPaths.contains(norm) { return true }
+                let parent = current.deletingLastPathComponent()
+                if normalizeDirPath(parent.path) == norm { return false }
+                current = parent
+            }
+            return false
+        }
+
+        func unclaimedDescendantItems(under folderPath: String) -> [GroupingItemSnapshot] {
+            let prefix = folderPath.hasSuffix("/") ? folderPath : folderPath + "/"
+            var collected: [GroupingItemSnapshot] = []
+            for other in sortedLeafBuckets {
+                guard other.folderPath.hasPrefix(prefix) else { continue }
+                guard !hasClaimedAncestor(of: other.folderPath, below: folderPath) else { continue }
+                let ungrouped = other.items.filter { !groupedIndices.contains($0.index) }
+                if !ungrouped.isEmpty {
+                    collected.append(contentsOf: ungrouped)
+                }
+            }
+            return collected
+        }
+
         for bucket in sortedLeafBuckets {
             if Task.isCancelled { return [] }
             if isNonProjectContainer(path: bucket.folderPath, name: bucket.folderName, excludedRoots: excludedRoots) {
@@ -421,10 +448,17 @@ public enum ModelGroupingService {
             let isExplicitArchive = bucket.hadWrapperSubfolder
                 || hasModelRepositoryIDSuffix(bucket.folderName)
                 || hasModelFilesSuffix(bucket.folderName)
-            let hasStrongAffinity = hasNonAssemblyFolderAffinity(bucket.items, folderName: bucket.folderName)
-            let distinctCats = Set(bucket.items.compactMap(\.categoryID))
+            let directRemaining = bucket.items.filter { !groupedIndices.contains($0.index) }
+            let descendantItems = (!collectionBoundaryPaths.contains(bucket.folderPath) || isExplicitArchive)
+                ? unclaimedDescendantItems(under: bucket.folderPath)
+                : []
+            let candidateItems = directRemaining + descendantItems
+            guard !candidateItems.isEmpty else { continue }
+
+            let hasStrongAffinity = hasNonAssemblyFolderAffinity(candidateItems, folderName: bucket.folderName)
+            let distinctCats = Set(candidateItems.compactMap(\.categoryID))
             let hasStrongCompanions = distinctCats.count <= 1
-                && bucket.items.count <= 12
+                && candidateItems.count <= 60
                 && cachedHasArchiveCompanions(at: bucket.folderPath)
 
             guard isExplicitArchive || hasStrongAffinity || hasStrongCompanions else { continue }
@@ -432,10 +466,10 @@ public enum ModelGroupingService {
             claimedProjectPaths.insert(bucket.folderPath)
             markAncestorsAsCollectionBoundary(of: bucket.folderPath)
 
-            guard bucket.items.count >= 2 else { continue }
+            guard candidateItems.count >= 2 else { continue }
 
             if let cohesiveMembers = cohesiveProjectMembers(
-                bucket.items,
+                candidateItems,
                 folderPath: bucket.folderPath,
                 folderName: bucket.folderName,
                 hadWrapperSubfolder: bucket.hadWrapperSubfolder,
@@ -500,7 +534,7 @@ public enum ModelGroupingService {
             let hasStrongAffinity = hasNonAssemblyFolderAffinity(remaining, folderName: ancestor.folderName)
             let distinctCats = Set(remaining.compactMap(\.categoryID))
             let hasStrongCompanions = distinctCats.count <= 1
-                && remaining.count <= 12
+                && remaining.count <= 60
                 && cachedHasArchiveCompanions(at: ancestor.folderPath)
 
             guard isExplicitArchive || hasStrongAffinity || hasStrongCompanions else { continue }
@@ -877,7 +911,7 @@ public enum ModelGroupingService {
             || hasModelRepositoryIDSuffix(folderName)
             || hasModelFilesSuffix(folderName)
 
-        if isExplicitModelArchive && items.count <= 60 {
+        if isExplicitModelArchive && items.count <= 250 {
             return items
         }
 
@@ -938,7 +972,7 @@ public enum ModelGroupingService {
             }
         }
 
-        if items.count <= 12 {
+        if items.count <= 60 {
             let hasCompanions: Bool
             if let cached = companionFileCache[folderPath] {
                 hasCompanions = cached

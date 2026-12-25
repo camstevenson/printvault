@@ -96,6 +96,7 @@ struct ContentView: View {
     @State private var categoryIconDraft: String = SidebarIconSupport.defaultCategorySymbol
     @State private var categoryColorHexDraft: String? = nil
     @State private var thumbnailGeneration: Int = 0
+    @State private var projectionRefreshGeneration: Int = 0
 
     fileprivate struct SidebarStats: Equatable {
         var totalCount = 0
@@ -161,6 +162,7 @@ struct ContentView: View {
         let searchText: String
         let sortOrder: BrowserSortOrder
         let groupRelatedModels: Bool
+        let refreshGeneration: Int
     }
 
     @MainActor
@@ -443,20 +445,23 @@ struct ContentView: View {
             sidebarFilter: sidebarFilter,
             searchText: searchText,
             sortOrder: sortOrder,
-            groupRelatedModels: groupRelatedModels
+            groupRelatedModels: groupRelatedModels,
+            refreshGeneration: projectionRefreshGeneration
         )
         let displayedItems = projection.displayedItems
         let browserEntries = projection.browserEntries
         let activeOpenedGroup = openedGroupID.flatMap { projection.groupByID[$0] }
         let visibleScopeItems = activeOpenedGroup?.items ?? displayedItems
         let activeItem = resolveSelectedItem(in: visibleScopeItems)
-        let activeItemGroup = activeItem.flatMap { projection.groupByItemPath[$0.filePath] }
-        let selectedVisibleItems = resolveSelectedItems(in: visibleScopeItems)
         let activeSelectedGroup: ModelGroup? = if activeOpenedGroup == nil, let gid = selectedGroupID {
             projection.groupByID[gid]
         } else {
             nil
         }
+        let activeItemGroup = activeOpenedGroup
+            ?? activeSelectedGroup
+            ?? activeItem.flatMap { projection.groupByItemPath[$0.filePath] }
+        let selectedVisibleItems = resolveSelectedItems(in: visibleScopeItems)
         let hasActiveModal = showAICategorizeSheet
             || showCategorySheet
             || showClearMetadataConfirmation
@@ -522,8 +527,13 @@ struct ContentView: View {
                 onAddWatchedFolder: { promptAddWatchedFolder() },
                 onScanFolder: {
                     Task {
+                        let priorityFolders = activePriorityScanFolders()
+                        if !priorityFolders.isEmpty {
+                            await scanner.scanPriorityFolders(priorityFolders, context: modelContext)
+                        }
                         await scanner.scanWatchedFolders(context: modelContext)
                         await scanner.analyzeUnprocessedMeshes(context: modelContext)
+                        projectionRefreshGeneration += 1
                     }
                 },
                 onRevealFolder: { folderPath in
@@ -649,11 +659,21 @@ struct ContentView: View {
                 sortOrder: sortOrder,
                 groupRelatedModels: groupRelatedModels
             )
+            guard !Task.isCancelled else { return }
             if let gid = openedGroupID, projection.groupByID[gid] == nil {
                 openedGroupID = nil
             }
-            if let gid = selectedGroupID, projection.groupByID[gid] == nil {
-                selectedGroupID = nil
+            if let gid = selectedGroupID {
+                if let refreshedGroup = projection.groupByID[gid] {
+                    if let currentPrimary = primarySelectedPath,
+                       !refreshedGroup.items.contains(where: { $0.filePath == currentPrimary }) {
+                        selectedItemPaths = [refreshedGroup.primaryItem.filePath]
+                        primarySelectedPath = refreshedGroup.primaryItem.filePath
+                        syncTableSelectionFromBrowser()
+                    }
+                } else {
+                    selectedGroupID = nil
+                }
             }
         }
         .sheet(isPresented: $showAICategorizeSheet) {
@@ -2013,7 +2033,7 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 Button {
                     Task {
-                        await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+                        await performLibraryRefreshScan()
                     }
                 } label: {
                     Label("Scan Spotlight & Folders", systemImage: "magnifyingglass")
@@ -2120,8 +2140,7 @@ struct ContentView: View {
                     Divider()
 
                     Button {
-                        let folderURL = opened.primaryItem.fileURL.deletingLastPathComponent()
-                        NSWorkspace.shared.open(folderURL)
+                        NSWorkspace.shared.open(opened.containerFolderURL)
                     } label: {
                         Label("Reveal Folder in Finder", systemImage: "folder")
                     }
@@ -2168,7 +2187,7 @@ struct ContentView: View {
 
             ScanToolbarButton(scanner: scanner) {
                 Task {
-                    await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+                    await performLibraryRefreshScan()
                 }
             }
 
@@ -2444,7 +2463,7 @@ struct ContentView: View {
         commandController.onAddWatchedFolder = { promptAddWatchedFolder() }
         commandController.onScanFiles = {
             Task {
-                await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+                await performLibraryRefreshScan()
             }
         }
         commandController.onFocusSearch = {
@@ -2495,6 +2514,49 @@ struct ContentView: View {
         commandController.onDeleteSelected = {
             handleDeleteSelectedCommand()
         }
+    }
+
+    private func activePriorityScanFolders() -> [PriorityScanFolder] {
+        var targets: [PriorityScanFolder] = []
+        let activeGroup = openedGroupID.flatMap { projection.groupByID[$0] }
+            ?? selectedGroupID.flatMap { projection.groupByID[$0] }
+            ?? resolveSelectedItem(in: projection.displayedItems).flatMap { projection.groupByItemPath[$0.filePath] }
+
+        if let group = activeGroup {
+            targets.append(
+                PriorityScanFolder(
+                    url: group.containerFolderURL,
+                    recursive: group.reason == .projectFolder
+                )
+            )
+        } else if let activeItem = resolveSelectedItem(in: projection.displayedItems) {
+            targets.append(
+                PriorityScanFolder(
+                    url: activeItem.fileURL.deletingLastPathComponent(),
+                    recursive: false
+                )
+            )
+        }
+
+        if case .folder(let folderPath) = sidebarFilter {
+            targets.append(
+                PriorityScanFolder(
+                    url: URL(fileURLWithPath: folderPath, isDirectory: true),
+                    recursive: true
+                )
+            )
+        }
+        return targets
+    }
+
+    private func performLibraryRefreshScan() async {
+        let priorityFolders = activePriorityScanFolders()
+        await scanner.performFullScan(
+            context: modelContext,
+            includeSpotlight: true,
+            priorityFolders: priorityFolders
+        )
+        projectionRefreshGeneration += 1
     }
 
     private func promptAddWatchedFolder() {

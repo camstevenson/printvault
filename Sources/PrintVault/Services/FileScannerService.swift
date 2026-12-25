@@ -42,6 +42,18 @@ public struct DiscoveredFileCandidate: Sendable {
     }
 }
 
+// MARK: - Priority Scan Folder
+
+public struct PriorityScanFolder: Hashable, Sendable {
+    public let url: URL
+    public let recursive: Bool
+
+    public init(url: URL, recursive: Bool = true) {
+        self.url = url.standardizedFileURL
+        self.recursive = recursive
+    }
+}
+
 // MARK: - FileScannerService
 
 @MainActor
@@ -81,15 +93,92 @@ public final class FileScannerService {
         return filePath == folderPath || filePath.hasPrefix(normalizedFolder)
     }
 
-    // MARK: - Combined Scan (Watched Folders + Spotlight)
+    // MARK: - Combined Scan (Priority Folders + Watched Folders + Spotlight)
 
-    public func performFullScan(context: ModelContext, includeSpotlight: Bool = true) async {
+    public func performFullScan(
+        context: ModelContext,
+        includeSpotlight: Bool = true,
+        priorityFolders: [PriorityScanFolder] = []
+    ) async {
+        guard !isBusy else { return }
         lastScanNewCount = 0
+        if !priorityFolders.isEmpty {
+            await scanPriorityFolders(priorityFolders, context: context)
+        }
         await scanWatchedFolders(context: context)
         if includeSpotlight {
             await runSpotlightQuery(context: context)
         }
         await analyzeUnprocessedMeshes(context: context)
+    }
+
+    // MARK: - Priority Folder Scanner (Active / Selected Group Folders)
+
+    @discardableResult
+    public func scanPriorityFolders(
+        _ targets: [PriorityScanFolder],
+        context: ModelContext
+    ) async -> Int {
+        guard !isScanningFolders, !targets.isEmpty else { return 0 }
+        isScanningFolders = true
+        defer { isScanningFolders = false }
+
+        // Deduplicate by standardized path, preferring recursive when both appear.
+        var orderedKeys: [String] = []
+        var mergedByPath: [String: PriorityScanFolder] = [:]
+        for target in targets {
+            let key = (target.url.path as NSString).standardizingPath
+            if let existing = mergedByPath[key] {
+                if target.recursive && !existing.recursive {
+                    mergedByPath[key] = target
+                }
+            } else {
+                orderedKeys.append(key)
+                mergedByPath[key] = target
+            }
+        }
+        let deduplicated = orderedKeys.compactMap { mergedByPath[$0] }
+
+        let watchedFolders = (try? context.fetch(
+            FetchDescriptor<WatchedFolder>(predicate: #Predicate { $0.isEnabled == true })
+        )) ?? []
+        let watchedPaths = watchedFolders.map(\.path)
+
+        var totalAdded = 0
+        for target in deduplicated {
+            if Task.isCancelled { break }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: target.url.path, isDirectory: &isDir),
+                  isDir.boolValue else {
+                continue
+            }
+
+            let displayName = target.url.lastPathComponent
+            statusMessage = "Scanning \(displayName)..."
+
+            let isInsideWatched = watchedPaths.contains { Self.matchesFolder(target.url.path, folderPath: $0) }
+            let source: DiscoverySource = isInsideWatched ? .watchedFolder : .manual
+            let candidates = await Self.enumerateFolderAsync(
+                at: target.url,
+                recursive: target.recursive,
+                source: source
+            )
+            if Task.isCancelled { break }
+
+            let added = ingestCandidates(candidates, into: context)
+            totalAdded += added
+        }
+
+        if context.hasChanges {
+            saveContext(context, operation: "priority folder scan")
+        }
+        if totalAdded > 0 {
+            lastScanNewCount += totalAdded
+            statusMessage = "Added ^[\(totalAdded) new 3D model](inflect: true) from folders."
+        } else {
+            statusMessage = "Folder up to date."
+        }
+        return totalAdded
     }
 
     // MARK: - Watched Folders Scanner
@@ -131,8 +220,8 @@ public final class FileScannerService {
 
         saveContext(context, operation: "watched folder scan")
         lastScanNewCount += totalAdded
-        statusMessage = totalAdded > 0
-            ? "Added ^[\(totalAdded) new 3D model](inflect: true) from folders."
+        statusMessage = lastScanNewCount > 0
+            ? "Added ^[\(lastScanNewCount) new 3D model](inflect: true) from folders."
             : "Watched folders up to date."
     }
 
@@ -259,7 +348,11 @@ public final class FileScannerService {
         let added = ingestCandidates(candidates, into: context)
         saveContext(context, operation: "Spotlight scan")
         lastScanNewCount += added
-        statusMessage = "Spotlight scan finished (\(candidates.count) found, \(added) new)."
+        if lastScanNewCount > added {
+            statusMessage = "Scan finished (\(candidates.count) found, \(lastScanNewCount) new)."
+        } else {
+            statusMessage = "Spotlight scan finished (\(candidates.count) found, \(added) new)."
+        }
     }
 
     // MARK: - Manual File / Folder Import
@@ -335,12 +428,19 @@ public final class FileScannerService {
             return 0
         }
         var existingByPath = Dictionary(uniqueKeysWithValues: existingItems.map { ($0.filePath, $0) })
+        var existingByCanonicalPath: [String: PrintFileItem] = [:]
+        existingByCanonicalPath.reserveCapacity(existingItems.count)
+        for item in existingItems {
+            let canonical = URL(fileURLWithPath: item.filePath).resolvingSymlinksInPath().path
+            existingByCanonicalPath[canonical] = item
+        }
 
         let categories = (try? context.fetch(FetchDescriptor<PrintCategory>())) ?? []
         var addedCount = 0
 
         for candidate in candidates {
-            if let existing = existingByPath[candidate.filePath] {
+            let canonicalCandidatePath = URL(fileURLWithPath: candidate.filePath).resolvingSymlinksInPath().path
+            if let existing = existingByPath[candidate.filePath] ?? existingByCanonicalPath[canonicalCandidatePath] {
                 if existing.fileSize != candidate.fileSize || existing.dateModified != candidate.dateModified {
                     existing.fileSize = candidate.fileSize
                     existing.dateModified = candidate.dateModified
@@ -389,6 +489,7 @@ public final class FileScannerService {
                 )
                 context.insert(newItem)
                 existingByPath[candidate.filePath] = newItem
+                existingByCanonicalPath[canonicalCandidatePath] = newItem
                 addedCount += 1
             }
         }
@@ -518,7 +619,15 @@ public final class FileScannerService {
         at folderURL: URL,
         source: DiscoverySource
     ) async -> [DiscoveredFileCandidate] {
-        enumerateFolderRecursively(at: folderURL, source: source)
+        enumerateFolder(at: folderURL, recursive: true, source: source)
+    }
+
+    private nonisolated static func enumerateFolderAsync(
+        at folderURL: URL,
+        recursive: Bool,
+        source: DiscoverySource
+    ) async -> [DiscoveredFileCandidate] {
+        enumerateFolder(at: folderURL, recursive: recursive, source: source)
     }
 
     private nonisolated static func buildSpotlightCandidatesAsync(
@@ -568,12 +677,24 @@ public final class FileScannerService {
         at folderURL: URL,
         source: DiscoverySource
     ) -> [DiscoveredFileCandidate] {
+        enumerateFolder(at: folderURL, recursive: true, source: source)
+    }
+
+    public nonisolated static func enumerateFolder(
+        at folderURL: URL,
+        recursive: Bool,
+        source: DiscoverySource
+    ) -> [DiscoveredFileCandidate] {
         var results: [DiscoveredFileCandidate] = []
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        var options: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles, .skipsPackageDescendants]
+        if !recursive {
+            options.insert(.skipsSubdirectoryDescendants)
+        }
         guard let enumerator = FileManager.default.enumerator(
             at: folderURL,
             includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            options: options
         ) else {
             return []
         }
@@ -582,7 +703,9 @@ public final class FileScannerService {
             if Task.isCancelled { break }
             let path = fileURL.path
             if shouldSkipPath(path) {
-                enumerator.skipDescendants()
+                if recursive {
+                    enumerator.skipDescendants()
+                }
                 continue
             }
             let ext = fileURL.pathExtension.lowercased()

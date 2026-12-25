@@ -2220,4 +2220,168 @@ struct PrintVaultTests {
         let tintedCategory = PrintCategory(name: "Orange", colorHex: "#F97316")
         #expect(tintedCategory.customColor != nil)
     }
+
+    // MARK: - Group Folder Refresh & Incremental Additions
+
+    @Test("ModelGroupingService updates multi-level and archive project groups when files are added to root or new subfolders")
+    @MainActor
+    func groupingUpdatesWhenFilesAddedToProjectRootOrSubfolder() throws {
+        let watched = ["/Users/tester/Desktop/models"]
+        let minisCat = PrintCategory(name: "Miniatures & Figurines", sortOrder: 0)
+        let funcCat = PrintCategory(name: "Functional Parts", sortOrder: 1)
+
+        // 1. Multi-level Pass A2 project (`Castle/Walls`, `Castle/Towers`) gets a new file directly in `Castle/`
+        let castleBefore = [
+            makeTestItem(path: "/Users/tester/Desktop/models/Tabletop_Collection/Castle/Walls/castle_wall.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/Tabletop_Collection/Castle/Towers/castle_tower.stl", category: minisCat)
+        ]
+        let castleEntriesBefore = ModelGroupingService.groupItems(castleBefore, watchedFolderPaths: watched)
+        let castleGroupBefore = try #require(castleEntriesBefore.compactMap { if case .group(let g) = $0 { return g } else { return nil } }.first)
+        #expect(castleGroupBefore.items.count == 2)
+
+        let castleAdded = makeTestItem(path: "/Users/tester/Desktop/models/Tabletop_Collection/Castle/castle_gate.stl", category: minisCat)
+        let castleEntriesAfter = ModelGroupingService.groupItems(castleBefore + [castleAdded], watchedFolderPaths: watched)
+        let castleGroupsAfter = castleEntriesAfter.compactMap { if case .group(let g) = $0 { return g } else { return nil } }
+        #expect(castleEntriesAfter.count == 1)
+        #expect(castleGroupsAfter.first?.id == castleGroupBefore.id)
+        #expect(castleGroupsAfter.first?.items.count == 3)
+
+        // 2. Multi-level Pass B project (`IronMan_Mark85/Armor`, `Helmet`) gets a new file directly in `IronMan_Mark85/`
+        let ironManBefore = [
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Armor/Upper/Chest.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Armor/Lower/Pelvis.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Helmet/Faceplate.stl", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/Helmet/Jaw.stl", category: minisCat)
+        ]
+        let ironManAdded = makeTestItem(path: "/Users/tester/Desktop/models/IronMan_Mark85/ironman_stand.stl", category: minisCat)
+        let ironManEntriesAfter = ModelGroupingService.groupItems(ironManBefore + [ironManAdded], watchedFolderPaths: watched)
+        let ironManGroupAfter = try #require(ironManEntriesAfter.compactMap { if case .group(let g) = $0 { return g } else { return nil } }.first)
+        #expect(ironManEntriesAfter.count == 1)
+        #expect(ironManGroupAfter.title == "IronMan Mark85")
+        #expect(ironManGroupAfter.items.count == 5)
+
+        // 3. Explicit wrapper project (`tinyengineer/gold/`, `black/`) gets a new file in root AND in a new custom subfolder
+        let tinyBefore = [
+            makeTestItem(path: "/Users/tester/Desktop/models/tinyengineer/gold/DeskPad.3mf", category: minisCat),
+            makeTestItem(path: "/Users/tester/Desktop/models/tinyengineer/black/Chair.3mf", category: funcCat)
+        ]
+        let tinyRootAdd = makeTestItem(path: "/Users/tester/Desktop/models/tinyengineer/extra_base.3mf")
+        let tinySubAdd = makeTestItem(path: "/Users/tester/Desktop/models/tinyengineer/bonus_parts/secret_mug.3mf")
+        let tinyEntriesAfter = ModelGroupingService.groupItems(tinyBefore + [tinyRootAdd, tinySubAdd], watchedFolderPaths: watched)
+        let tinyGroupAfter = try #require(tinyEntriesAfter.compactMap { if case .group(let g) = $0 { return g } else { return nil } }.first)
+        #expect(tinyEntriesAfter.count == 1)
+        #expect(tinyGroupAfter.title == "Tinyengineer")
+        #expect(tinyGroupAfter.items.count == 4)
+    }
+
+    @Test("FileScannerService performFullScan discovers newly added files in selected group priority folders outside watched folders and updates group count")
+    @MainActor
+    func fullScanRefreshesSelectedGroupFolderContentsAndCount() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let projectDir = dir.appendingPathComponent("Tiny_Mech_123456", isDirectory: true)
+        let filesSubdir = projectDir.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: filesSubdir, withIntermediateDirectories: true)
+
+        let boxTris = SampleMeshGenerator.makeBoxTriangles(min: .zero, max: SIMD3<Float>(10, 10, 10))
+        let part1URL = filesSubdir.appendingPathComponent("mech_body.stl")
+        let part2URL = filesSubdir.appendingPathComponent("mech_head.stl")
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Part 1", to: part1URL))
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Part 2", to: part2URL))
+
+        let schema = Schema([PrintFileItem.self, PrintCategory.self, WatchedFolder.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let ctx = container.mainContext
+        let scanner = FileScannerService()
+
+        // Initial import (note: `dir` is intentionally NOT added as a WatchedFolder)
+        let initialAdded = await scanner.importURLs([projectDir], into: ctx)
+        #expect(initialAdded == 2)
+
+        let itemsBefore = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        let entriesBefore = ModelGroupingService.groupItems(itemsBefore, watchedFolderPaths: [])
+        let groupBefore = try #require(entriesBefore.compactMap { if case .group(let g) = $0 { return g } else { return nil } }.first)
+        #expect(groupBefore.items.count == 2)
+        #expect(groupBefore.containerFolderURL.standardizedFileURL.path == projectDir.standardizedFileURL.path)
+
+        // Add two new files to the folder containing the selected group (one at root, one in a new custom subfolder)
+        let part3URL = projectDir.appendingPathComponent("mech_shield.stl")
+        let bonusDir = projectDir.appendingPathComponent("bonus_parts", isDirectory: true)
+        try FileManager.default.createDirectory(at: bonusDir, withIntermediateDirectories: true)
+        let part4URL = bonusDir.appendingPathComponent("mech_antenna.stl")
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Part 3", to: part3URL))
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Part 4", to: part4URL))
+
+        // Refresh scan with selected group's containerFolderURL as priority folder (no Spotlight needed)
+        await scanner.performFullScan(
+            context: ctx,
+            includeSpotlight: false,
+            priorityFolders: [PriorityScanFolder(url: groupBefore.containerFolderURL, recursive: true)]
+        )
+        #expect(scanner.lastScanNewCount == 2)
+
+        let itemsAfter = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        #expect(itemsAfter.count == 4)
+
+        let entriesAfter = ModelGroupingService.groupItems(itemsAfter, watchedFolderPaths: [])
+        let groupAfter = try #require(entriesAfter.compactMap { if case .group(let g) = $0 { return g } else { return nil } }.first)
+        #expect(groupAfter.id == groupBefore.id)
+        #expect(groupAfter.items.count == 4)
+        #expect(Set(groupAfter.items.map(\.fileName)) == Set(["mech_body.stl", "mech_head.stl", "mech_shield.stl", "mech_antenna.stl"]))
+    }
+
+    @Test("FileScannerService shallow priority scan refreshes shared-stem group folder without crawling nested unrelated subfolders")
+    @MainActor
+    func shallowPriorityScanRefreshesSharedStemGroupWithoutCrawlingSubfolders() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let boxTris = SampleMeshGenerator.makeBoxTriangles(min: .zero, max: SIMD3<Float>(10, 10, 10))
+        let topURL = dir.appendingPathComponent("watchtower_top.stl")
+        let baseURL = dir.appendingPathComponent("watchtower_base.stl")
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Top", to: topURL))
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Base", to: baseURL))
+
+        let schema = Schema([PrintFileItem.self, PrintCategory.self, WatchedFolder.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let ctx = container.mainContext
+        let scanner = FileScannerService()
+
+        _ = await scanner.importURLs([topURL, baseURL], into: ctx)
+        let itemsBefore = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        let entriesBefore = ModelGroupingService.groupItems(itemsBefore, watchedFolderPaths: [dir.path])
+        let groupBefore = try #require(entriesBefore.compactMap { if case .group(let g) = $0 { return g } else { return nil } }.first)
+        #expect(groupBefore.reason == .sharedStem)
+        #expect(groupBefore.items.count == 2)
+
+        // Add a new sibling part directly in the group's folder AND an unrelated file inside a deep subfolder
+        let midURL = dir.appendingPathComponent("watchtower_mid.stl")
+        let unrelatedSubdir = dir.appendingPathComponent("UnrelatedSubfolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: unrelatedSubdir, withIntermediateDirectories: true)
+        let deepUnrelatedURL = unrelatedSubdir.appendingPathComponent("unrelated_deep.stl")
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Mid", to: midURL))
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Deep", to: deepUnrelatedURL))
+
+        await scanner.performFullScan(
+            context: ctx,
+            includeSpotlight: false,
+            priorityFolders: [PriorityScanFolder(url: groupBefore.containerFolderURL, recursive: false)]
+        )
+
+        let itemsAfter = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        #expect(itemsAfter.count == 3)
+        #expect(Set(itemsAfter.map(\.fileName)) == Set(["watchtower_top.stl", "watchtower_base.stl", "watchtower_mid.stl"]))
+
+        let entriesAfter = ModelGroupingService.groupItems(itemsAfter, watchedFolderPaths: [dir.path])
+        let groupAfter = try #require(entriesAfter.compactMap { if case .group(let g) = $0 { return g } else { return nil } }.first)
+        #expect(groupAfter.id == groupBefore.id)
+        #expect(groupAfter.items.count == 3)
+    }
 }
