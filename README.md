@@ -4,6 +4,8 @@
 
 Built with **Swift 6**, **SwiftUI**, **SwiftData**, **SceneKit**, and **Metal**, PrintVault indexes models across your Mac, renders interactive 3D previews and print estimates, syncs with native macOS Finder tags, and connects directly to your favorite slicers via a customizable hook pipeline.
 
+<img width="1480" height="975" alt="image" src="https://github.com/user-attachments/assets/5f8e2883-7ccf-4e4e-861b-b3a8c1fa35c4" />
+
 ---
 
 ## Features
