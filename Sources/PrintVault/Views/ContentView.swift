@@ -20,6 +20,7 @@ enum SidebarFilter: Hashable {
 
 enum BrowserSortOrder: String, CaseIterable, Identifiable {
     case dateModified = "Date Modified"
+    case printStatus = "Print Status"
     case name = "Name"
     case fileSize = "File Size"
     case triangles = "Triangle Count"
@@ -301,6 +302,11 @@ struct ContentView: View {
                 switch sortOrder {
                 case .dateModified:
                     return a.dateModified > b.dateModified
+                case .printStatus:
+                    let rankA = a.printStatus.unprintedFirstRank
+                    let rankB = b.printStatus.unprintedFirstRank
+                    if rankA != rankB { return rankA < rankB }
+                    return a.fileName.localizedStandardCompare(b.fileName) == .orderedAscending
                 case .name:
                     return a.fileName.localizedStandardCompare(b.fileName) == .orderedAscending
                 case .fileSize:
@@ -417,12 +423,31 @@ struct ContentView: View {
         syncTableSelectionFromBrowser()
     }
 
+    private func sortedOpenedGroupItems(_ items: [PrintFileItem]) -> [PrintFileItem] {
+        switch sortOrder {
+        case .dateModified:
+            // Preserve the group's natural part ordering when using the default library sort.
+            return items
+        case .printStatus:
+            return GroupPartsSortOrder.unprintedFirst.sort(items)
+        case .name:
+            return GroupPartsSortOrder.name.sort(items)
+        case .fileSize:
+            return GroupPartsSortOrder.fileSizeDescending.sort(items)
+        case .triangles:
+            return items.sorted { a, b in
+                if a.triangleCount != b.triangleCount { return a.triangleCount > b.triangleCount }
+                return a.displayTitle.localizedStandardCompare(b.displayTitle) == .orderedAscending
+            }
+        }
+    }
+
     private func makeVisibleBrowserEntries(
         browserEntries: [BrowserEntry],
         activeOpenedGroup: ModelGroup?
     ) -> [VisibleBrowserEntry] {
         if let opened = activeOpenedGroup {
-            return opened.items.map { .single(filePath: $0.filePath) }
+            return sortedOpenedGroupItems(opened.items).map { .single(filePath: $0.filePath) }
         }
         return browserEntries.map { entry in
             switch entry {
@@ -1042,7 +1067,7 @@ struct ContentView: View {
                 emptyBrowserView
             } else if viewMode == .grid {
                 let gridEntries: [BrowserEntry] = activeOpenedGroup.map { opened in
-                    opened.items.map { .single($0) }
+                    sortedOpenedGroupItems(opened.items).map { .single($0) }
                 } ?? browserEntries
 
                 ScrollViewReader { scrollProxy in
@@ -1315,6 +1340,11 @@ struct ContentView: View {
             }
             .width(min: 110, ideal: 150)
 
+            TableColumn("Status", value: \.sortPrintStatusRank) { row in
+                tableStatusCell(for: row)
+            }
+            .width(min: 88, ideal: 108)
+
             TableColumn("Dimensions (mm)") { row in
                 switch row {
                 case .item(let item):
@@ -1505,6 +1535,36 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func tableStatusCell(for row: BrowserTableRow) -> some View {
+        switch row {
+        case .item(let item):
+            HStack(spacing: 4) {
+                Image(systemName: item.printStatus.systemImage)
+                    .symbolVariant(item.printStatus == .unprinted ? .none : .fill)
+                    .font(.caption)
+                    .foregroundStyle(item.printStatus.color)
+                Text(item.printStatus.label)
+                    .font(.caption)
+                    .foregroundStyle(item.printStatus == .unprinted ? .secondary : .primary)
+                    .lineLimit(1)
+            }
+        case .group(let group):
+            let summary = group.printStatusSummary
+            HStack(spacing: 4) {
+                Image(systemName: summary.dominantStatus.systemImage)
+                    .symbolVariant(summary.hasAnyProgress ? .fill : .none)
+                    .font(.caption)
+                    .foregroundStyle(summary.dominantStatus.color)
+                Text(summary.compactLabel)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(summary.hasAnyProgress ? .primary : .secondary)
+                    .lineLimit(1)
+            }
+            .help(summary.accessibilityDescription)
         }
     }
 
@@ -1712,6 +1772,8 @@ struct ContentView: View {
         switch browserSort {
         case .dateModified:
             desired = KeyPathComparator(\.sortDateModified, order: .reverse)
+        case .printStatus:
+            desired = KeyPathComparator(\.sortPrintStatusRank, order: .forward)
         case .name:
             desired = KeyPathComparator(\.sortTitle, order: .forward)
         case .fileSize:
@@ -1729,6 +1791,8 @@ struct ContentView: View {
         switch first.keyPath {
         case \BrowserTableRow.sortDateModified:
             if sortOrder != .dateModified { sortOrder = .dateModified }
+        case \BrowserTableRow.sortPrintStatusRank:
+            if sortOrder != .printStatus { sortOrder = .printStatus }
         case \BrowserTableRow.sortTitle:
             if sortOrder != .name { sortOrder = .name }
         case \BrowserTableRow.sortFileSize:

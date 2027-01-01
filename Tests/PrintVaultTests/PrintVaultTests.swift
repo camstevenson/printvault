@@ -2384,4 +2384,115 @@ struct PrintVaultTests {
         #expect(groupAfter.id == groupBefore.id)
         #expect(groupAfter.items.count == 3)
     }
+
+    // MARK: - Group Parts Print Status Summary & Sorting
+
+    @Test("GroupPartsSortOrder sorts parts by print workflow, name, size, and preserves stable order within buckets")
+    @MainActor
+    func groupPartsSortOrderAndStatusSections() {
+        let now = Date()
+        func makePart(_ name: String, size: Int64, status: PrintStatus) -> PrintFileItem {
+            let item = PrintFileItem(
+                filePath: "/tmp/Tinyengineer/\(name).3mf",
+                fileName: "\(name).3mf",
+                fileExtension: "3mf",
+                fileSize: size,
+                dateModified: now
+            )
+            item.printStatus = status
+            return item
+        }
+
+        let printedA = makePart("Belly", size: 161_000, status: .printed)
+        let queuedB = makePart("Chair", size: 83_000, status: .queued)
+        let unprintedC = makePart("Chest", size: 1_100_000, status: .unprinted)
+        let failedD = makePart("BottomCover", size: 53_000, status: .failed)
+        let unprintedE = makePart("BellyJoint", size: 279_000, status: .unprinted)
+        let original = [printedA, queuedB, unprintedC, failedD, unprintedE]
+
+        #expect(GroupPartsSortOrder.defaultOrder.sort(original).map(\.displayTitle) == [
+            "Belly", "Chair", "Chest", "BottomCover", "BellyJoint"
+        ])
+
+        // Unprinted first preserves relative order inside each status bucket
+        #expect(GroupPartsSortOrder.unprintedFirst.sort(original).map(\.displayTitle) == [
+            "Chest", "BellyJoint", "BottomCover", "Chair", "Belly"
+        ])
+        let unprintedSections = GroupPartsSortOrder.unprintedFirst.statusSections(from: original)
+        #expect(unprintedSections.map(\.status) == [.unprinted, .failed, .queued, .printed])
+        #expect(unprintedSections[0].items.map(\.displayTitle) == ["Chest", "BellyJoint"])
+
+        // Pending first puts In Queue, then Needs Fix, then Unprinted, then Printed
+        #expect(GroupPartsSortOrder.pendingFirst.sort(original).map(\.displayTitle) == [
+            "Chair", "BottomCover", "Chest", "BellyJoint", "Belly"
+        ])
+        let pendingSections = GroupPartsSortOrder.pendingFirst.statusSections(from: original)
+        #expect(pendingSections.map(\.status) == [.queued, .failed, .unprinted, .printed])
+
+        // Name (A-Z) and Size (Largest)
+        #expect(GroupPartsSortOrder.name.sort(original).map(\.displayTitle) == [
+            "Belly", "BellyJoint", "BottomCover", "Chair", "Chest"
+        ])
+        #expect(GroupPartsSortOrder.fileSizeDescending.sort(original).map(\.displayTitle) == [
+            "Chest", "BellyJoint", "Belly", "Chair", "BottomCover"
+        ])
+    }
+
+    @Test("GroupPrintStatusSummary aggregates counts, fractions, workflow rank, and table row sort rank")
+    @MainActor
+    func groupPrintStatusSummaryAndTableRowRank() {
+        let now = Date()
+        func makePart(_ name: String, status: PrintStatus) -> PrintFileItem {
+            let item = PrintFileItem(
+                filePath: "/tmp/Set/\(name).3mf",
+                fileName: "\(name).3mf",
+                fileExtension: "3mf",
+                fileSize: 1000,
+                dateModified: now
+            )
+            item.printStatus = status
+            return item
+        }
+
+        let mixed = [
+            makePart("Part1", status: .printed),
+            makePart("Part2", status: .queued),
+            makePart("Part3", status: .failed),
+            makePart("Part4", status: .unprinted)
+        ]
+        let mixedSummary = GroupPrintStatusSummary(items: mixed)
+        #expect(mixedSummary.totalCount == 4)
+        #expect(mixedSummary.printedCount == 1)
+        #expect(mixedSummary.queuedCount == 1)
+        #expect(mixedSummary.failedCount == 1)
+        #expect(mixedSummary.unprintedCount == 1)
+        #expect(mixedSummary.hasAnyProgress == true)
+        #expect(mixedSummary.isFullyPrinted == false)
+        #expect(mixedSummary.remainingToSliceCount == 2)
+        #expect(abs(mixedSummary.printedFraction - 0.25) < 0.001)
+        #expect(abs(mixedSummary.queuedFraction - 0.25) < 0.001)
+        #expect(abs(mixedSummary.failedFraction - 0.25) < 0.001)
+        #expect(mixedSummary.dominantStatus == .printed)
+        #expect(mixedSummary.compactLabel == "1/4 printed")
+        #expect(mixedSummary.workflowSortRank == PrintStatus.unprinted.unprintedFirstRank)
+
+        let allDone = [
+            makePart("Done1", status: .printed),
+            makePart("Done2", status: .printed)
+        ]
+        let doneSummary = GroupPrintStatusSummary(items: allDone)
+        #expect(doneSummary.isFullyPrinted == true)
+        #expect(doneSummary.compactLabel == "All printed")
+        #expect(doneSummary.workflowSortRank == PrintStatus.printed.unprintedFirstRank)
+
+        let doneGroup = ModelGroup(
+            id: "folder:/tmp/Done",
+            title: "Done",
+            items: allDone,
+            primaryItem: allDone[0],
+            reason: .projectFolder
+        )
+        let queuedItem = makePart("QueuedOnly", status: .queued)
+        #expect(BrowserTableRow.item(queuedItem).sortPrintStatusRank < BrowserTableRow.group(doneGroup).sortPrintStatusRank)
+    }
 }

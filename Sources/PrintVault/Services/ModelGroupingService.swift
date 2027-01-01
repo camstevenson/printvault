@@ -33,6 +33,10 @@ public struct ModelGroup: Identifiable {
         items.contains(where: \.isFavorite)
     }
 
+    public var printStatusSummary: GroupPrintStatusSummary {
+        GroupPrintStatusSummary(items: items)
+    }
+
     public var formats: [PrintFileFormat] {
         var seen = Set<PrintFileFormat>()
         var out: [PrintFileFormat] = []

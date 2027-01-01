@@ -337,6 +337,15 @@ enum BrowserTableRow: Identifiable {
             return group.items.map(\.dateModified).max() ?? group.primaryItem.dateModified
         }
     }
+
+    var sortPrintStatusRank: Int {
+        switch self {
+        case .item(let item):
+            return item.printStatus.unprintedFirstRank
+        case .group(let group):
+            return group.printStatusSummary.workflowSortRank
+        }
+    }
 }
 
 // MARK: - Native AppKit Focus & Keyboard Responder for Grid Browser
