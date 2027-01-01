@@ -129,7 +129,22 @@ struct InspectorPaneView: View {
 
                     if let group = containingGroup, group.items.count > 1 {
                         Divider()
-                        groupPartsSwitcher(group: group)
+                        InspectorGroupPartsSectionView(
+                            group: group,
+                            selectedFilePath: item.filePath,
+                            defaultSlicerName: slicerService.defaultProfile.name,
+                            onSelectPart: { part in
+                                onSelectSiblingPart?(part)
+                            },
+                            onOpenGroup: onOpenGroup,
+                            onSliceParts: { parts in
+                                Task {
+                                    _ = await slicerService.sendToSlicer(items: parts, using: slicerService.defaultProfile)
+                                    slicerFeedbackBanner = slicerService.lastStatusBanner
+                                }
+                            },
+                            onRequestDeleteGroup: onRequestDeleteGroup
+                        )
                     }
 
                     Divider()
@@ -508,91 +523,6 @@ struct InspectorPaneView: View {
         guard hasPendingNotesSave else { return }
         hasPendingNotesSave = false
         try? modelContext.save()
-    }
-
-    // MARK: - Multi-Part Group Switcher
-
-    private func groupPartsSwitcher(group: ModelGroup) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Label("\(group.title) (\(group.items.count))", systemImage: "square.stack.3d.up")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if let onOpenGroup {
-                    Button("Open", action: onOpenGroup)
-                        .controlSize(.mini)
-                        .help("Open all parts of \(group.title) in the browser")
-                }
-                Button {
-                    Task {
-                        _ = await slicerService.sendToSlicer(items: group.items, using: slicerService.defaultProfile)
-                        slicerFeedbackBanner = slicerService.lastStatusBanner
-                    }
-                } label: {
-                    Label("Slice All", systemImage: "paperplane.fill")
-                }
-                .controlSize(.mini)
-                .help("Send all \(group.items.count) parts to \(slicerService.defaultProfile.name)")
-                if let onRequestDeleteGroup {
-                    Button(role: .destructive) {
-                        onRequestDeleteGroup(group)
-                    } label: {
-                        Label("Delete Group", systemImage: "trash")
-                            .labelStyle(.iconOnly)
-                    }
-                    .controlSize(.mini)
-                    .help("Delete all \(group.items.count) models in \(group.title)…")
-                }
-            }
-
-            ScrollView {
-                VStack(spacing: 3) {
-                    ForEach(group.items, id: \.filePath) { part in
-                        let isCurrent = part.filePath == item.filePath
-                        Button {
-                            onSelectSiblingPart?(part)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: isCurrent ? "checkmark.circle.fill" : "cube")
-                                    .font(.caption2)
-                                    .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
-                                    .frame(width: 14)
-
-                                Text(part.displayTitle)
-                                    .font(.caption.weight(isCurrent ? .semibold : .regular))
-                                    .foregroundStyle(isCurrent ? .primary : .secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-
-                                Spacer(minLength: 4)
-
-                                Text(part.format.badgeText)
-                                    .font(.system(size: 8, weight: .bold))
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(part.format.badgeColor.opacity(0.8))
-                                    .foregroundStyle(.white)
-                                    .clipShape(Capsule())
-
-                                Text(part.formattedFileSize)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(isCurrent ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.03))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .frame(maxHeight: group.items.count > 4 ? 136 : nil)
-        }
     }
 
     // MARK: - Slicer Action Bar

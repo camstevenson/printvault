@@ -78,6 +78,26 @@ public enum PrintStatus: String, Codable, CaseIterable, Identifiable, Sendable {
         case .failed: return .red
         }
     }
+
+    /// Sort priority placing remaining unprinted parts first, then failed, then queued, with printed parts at the bottom.
+    public var unprintedFirstRank: Int {
+        switch self {
+        case .unprinted: return 0
+        case .failed: return 1
+        case .queued: return 2
+        case .printed: return 3
+        }
+    }
+
+    /// Sort priority placing active/pending prints first (queued, then failed), followed by unprinted, with printed parts at the bottom.
+    public var pendingFirstRank: Int {
+        switch self {
+        case .queued: return 0
+        case .failed: return 1
+        case .unprinted: return 2
+        case .printed: return 3
+        }
+    }
 }
 
 // MARK: - Discovery Source

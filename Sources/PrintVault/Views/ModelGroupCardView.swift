@@ -172,6 +172,7 @@ struct ModelGroupCardView: View {
                             .foregroundStyle(.secondary)
                     }
 
+                    let statusSummary = group.printStatusSummary
                     HStack(spacing: 4) {
                         Image(systemName: group.reason == .projectFolder ? "folder.fill" : "square.stack.3d.up.fill")
                             .font(.system(size: 9))
@@ -180,6 +181,20 @@ struct ModelGroupCardView: View {
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+
+                        if statusSummary.hasAnyProgress {
+                            Spacer(minLength: 4)
+                            HStack(spacing: 3) {
+                                Image(systemName: statusSummary.dominantStatus.systemImage)
+                                    .symbolVariant(.fill)
+                                    .font(.system(size: 9))
+                                Text(statusSummary.compactLabel)
+                                    .font(.caption2.monospacedDigit().weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(statusSummary.dominantStatus.color)
+                            .help(statusSummary.accessibilityDescription)
+                        }
                     }
                 }
                 .padding(10)
@@ -290,8 +305,7 @@ struct ModelGroupCardView: View {
         Divider()
 
         Button {
-            let folderURL = group.primaryItem.fileURL.deletingLastPathComponent()
-            NSWorkspace.shared.open(folderURL)
+            NSWorkspace.shared.open(group.containerFolderURL)
         } label: {
             Label("Reveal Folder in Finder", systemImage: "folder")
         }

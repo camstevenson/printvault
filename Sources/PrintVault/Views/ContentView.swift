@@ -20,6 +20,7 @@ enum SidebarFilter: Hashable {
 
 enum BrowserSortOrder: String, CaseIterable, Identifiable {
     case dateModified = "Date Modified"
+    case printStatus = "Print Status"
     case name = "Name"
     case fileSize = "File Size"
     case triangles = "Triangle Count"
@@ -96,6 +97,7 @@ struct ContentView: View {
     @State private var categoryIconDraft: String = SidebarIconSupport.defaultCategorySymbol
     @State private var categoryColorHexDraft: String? = nil
     @State private var thumbnailGeneration: Int = 0
+    @State private var projectionRefreshGeneration: Int = 0
 
     fileprivate struct SidebarStats: Equatable {
         var totalCount = 0
@@ -161,6 +163,7 @@ struct ContentView: View {
         let searchText: String
         let sortOrder: BrowserSortOrder
         let groupRelatedModels: Bool
+        let refreshGeneration: Int
     }
 
     @MainActor
@@ -299,6 +302,11 @@ struct ContentView: View {
                 switch sortOrder {
                 case .dateModified:
                     return a.dateModified > b.dateModified
+                case .printStatus:
+                    let rankA = a.printStatus.unprintedFirstRank
+                    let rankB = b.printStatus.unprintedFirstRank
+                    if rankA != rankB { return rankA < rankB }
+                    return a.fileName.localizedStandardCompare(b.fileName) == .orderedAscending
                 case .name:
                     return a.fileName.localizedStandardCompare(b.fileName) == .orderedAscending
                 case .fileSize:
@@ -415,12 +423,31 @@ struct ContentView: View {
         syncTableSelectionFromBrowser()
     }
 
+    private func sortedOpenedGroupItems(_ items: [PrintFileItem]) -> [PrintFileItem] {
+        switch sortOrder {
+        case .dateModified:
+            // Preserve the group's natural part ordering when using the default library sort.
+            return items
+        case .printStatus:
+            return GroupPartsSortOrder.unprintedFirst.sort(items)
+        case .name:
+            return GroupPartsSortOrder.name.sort(items)
+        case .fileSize:
+            return GroupPartsSortOrder.fileSizeDescending.sort(items)
+        case .triangles:
+            return items.sorted { a, b in
+                if a.triangleCount != b.triangleCount { return a.triangleCount > b.triangleCount }
+                return a.displayTitle.localizedStandardCompare(b.displayTitle) == .orderedAscending
+            }
+        }
+    }
+
     private func makeVisibleBrowserEntries(
         browserEntries: [BrowserEntry],
         activeOpenedGroup: ModelGroup?
     ) -> [VisibleBrowserEntry] {
         if let opened = activeOpenedGroup {
-            return opened.items.map { .single(filePath: $0.filePath) }
+            return sortedOpenedGroupItems(opened.items).map { .single(filePath: $0.filePath) }
         }
         return browserEntries.map { entry in
             switch entry {
@@ -443,20 +470,23 @@ struct ContentView: View {
             sidebarFilter: sidebarFilter,
             searchText: searchText,
             sortOrder: sortOrder,
-            groupRelatedModels: groupRelatedModels
+            groupRelatedModels: groupRelatedModels,
+            refreshGeneration: projectionRefreshGeneration
         )
         let displayedItems = projection.displayedItems
         let browserEntries = projection.browserEntries
         let activeOpenedGroup = openedGroupID.flatMap { projection.groupByID[$0] }
         let visibleScopeItems = activeOpenedGroup?.items ?? displayedItems
         let activeItem = resolveSelectedItem(in: visibleScopeItems)
-        let activeItemGroup = activeItem.flatMap { projection.groupByItemPath[$0.filePath] }
-        let selectedVisibleItems = resolveSelectedItems(in: visibleScopeItems)
         let activeSelectedGroup: ModelGroup? = if activeOpenedGroup == nil, let gid = selectedGroupID {
             projection.groupByID[gid]
         } else {
             nil
         }
+        let activeItemGroup = activeOpenedGroup
+            ?? activeSelectedGroup
+            ?? activeItem.flatMap { projection.groupByItemPath[$0.filePath] }
+        let selectedVisibleItems = resolveSelectedItems(in: visibleScopeItems)
         let hasActiveModal = showAICategorizeSheet
             || showCategorySheet
             || showClearMetadataConfirmation
@@ -522,8 +552,25 @@ struct ContentView: View {
                 onAddWatchedFolder: { promptAddWatchedFolder() },
                 onScanFolder: {
                     Task {
+                        scanner.lastScanNewCount = 0
+                        scanner.lastScanRemovedPaths = []
+                        let priorityFolders = activePriorityScanFolders()
+                        if !priorityFolders.isEmpty {
+                            await scanner.scanPriorityFolders(priorityFolders, context: modelContext)
+                        }
                         await scanner.scanWatchedFolders(context: modelContext)
+                        let prunedPriority = await scanner.pruneMissingFilesAsync(
+                            context: modelContext,
+                            scopeFolderPaths: priorityFolders.map(\.url.path),
+                            respectUnavailableVolumes: true,
+                            updateStatusMessage: false
+                        )
+                        if !prunedPriority.isEmpty {
+                            scanner.lastScanRemovedPaths.formUnion(prunedPriority)
+                        }
+                        handleRemovedModelPaths(scanner.lastScanRemovedPaths)
                         await scanner.analyzeUnprocessedMeshes(context: modelContext)
+                        projectionRefreshGeneration += 1
                     }
                 },
                 onRevealFolder: { folderPath in
@@ -649,11 +696,21 @@ struct ContentView: View {
                 sortOrder: sortOrder,
                 groupRelatedModels: groupRelatedModels
             )
+            guard !Task.isCancelled else { return }
             if let gid = openedGroupID, projection.groupByID[gid] == nil {
                 openedGroupID = nil
             }
-            if let gid = selectedGroupID, projection.groupByID[gid] == nil {
-                selectedGroupID = nil
+            if let gid = selectedGroupID {
+                if let refreshedGroup = projection.groupByID[gid] {
+                    if let currentPrimary = primarySelectedPath,
+                       !refreshedGroup.items.contains(where: { $0.filePath == currentPrimary }) {
+                        selectedItemPaths = [refreshedGroup.primaryItem.filePath]
+                        primarySelectedPath = refreshedGroup.primaryItem.filePath
+                        syncTableSelectionFromBrowser()
+                    }
+                } else {
+                    selectedGroupID = nil
+                }
             }
         }
         .sheet(isPresented: $showAICategorizeSheet) {
@@ -1022,7 +1079,7 @@ struct ContentView: View {
                 emptyBrowserView
             } else if viewMode == .grid {
                 let gridEntries: [BrowserEntry] = activeOpenedGroup.map { opened in
-                    opened.items.map { .single($0) }
+                    sortedOpenedGroupItems(opened.items).map { .single($0) }
                 } ?? browserEntries
 
                 ScrollViewReader { scrollProxy in
@@ -1295,6 +1352,11 @@ struct ContentView: View {
             }
             .width(min: 110, ideal: 150)
 
+            TableColumn("Status", value: \.sortPrintStatusRank) { row in
+                tableStatusCell(for: row)
+            }
+            .width(min: 88, ideal: 108)
+
             TableColumn("Dimensions (mm)") { row in
                 switch row {
                 case .item(let item):
@@ -1489,6 +1551,36 @@ struct ContentView: View {
     }
 
     @ViewBuilder
+    private func tableStatusCell(for row: BrowserTableRow) -> some View {
+        switch row {
+        case .item(let item):
+            HStack(spacing: 4) {
+                Image(systemName: item.printStatus.systemImage)
+                    .symbolVariant(item.printStatus == .unprinted ? .none : .fill)
+                    .font(.caption)
+                    .foregroundStyle(item.printStatus.color)
+                Text(item.printStatus.label)
+                    .font(.caption)
+                    .foregroundStyle(item.printStatus == .unprinted ? .secondary : .primary)
+                    .lineLimit(1)
+            }
+        case .group(let group):
+            let summary = group.printStatusSummary
+            HStack(spacing: 4) {
+                Image(systemName: summary.dominantStatus.systemImage)
+                    .symbolVariant(summary.hasAnyProgress ? .fill : .none)
+                    .font(.caption)
+                    .foregroundStyle(summary.dominantStatus.color)
+                Text(summary.compactLabel)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(summary.hasAnyProgress ? .primary : .secondary)
+                    .lineLimit(1)
+            }
+            .help(summary.accessibilityDescription)
+        }
+    }
+
+    @ViewBuilder
     private func tableSelectionContextMenu(
         for selectedIDs: Set<String>,
         itemsByPath: [String: PrintFileItem]
@@ -1545,8 +1637,7 @@ struct ContentView: View {
         Divider()
 
         Button {
-            let folderURL = group.primaryItem.fileURL.deletingLastPathComponent()
-            NSWorkspace.shared.open(folderURL)
+            NSWorkspace.shared.open(group.containerFolderURL)
         } label: {
             Label("Reveal Folder in Finder", systemImage: "folder")
         }
@@ -1693,6 +1784,8 @@ struct ContentView: View {
         switch browserSort {
         case .dateModified:
             desired = KeyPathComparator(\.sortDateModified, order: .reverse)
+        case .printStatus:
+            desired = KeyPathComparator(\.sortPrintStatusRank, order: .forward)
         case .name:
             desired = KeyPathComparator(\.sortTitle, order: .forward)
         case .fileSize:
@@ -1710,6 +1803,8 @@ struct ContentView: View {
         switch first.keyPath {
         case \BrowserTableRow.sortDateModified:
             if sortOrder != .dateModified { sortOrder = .dateModified }
+        case \BrowserTableRow.sortPrintStatusRank:
+            if sortOrder != .printStatus { sortOrder = .printStatus }
         case \BrowserTableRow.sortTitle:
             if sortOrder != .name { sortOrder = .name }
         case \BrowserTableRow.sortFileSize:
@@ -1961,32 +2056,7 @@ struct ContentView: View {
                 context: modelContext
             )
 
-            if !result.deletedPaths.isEmpty {
-                thumbnailService.invalidateThumbnails(for: result.deletedPaths)
-                vlmService.suggestions.removeAll { result.deletedPaths.contains($0.itemFilePath) }
-                if let previewPath = previewWindowState.filePath, result.deletedPaths.contains(previewPath) {
-                    previewWindowState.filePath = nil
-                    dismissWindow(id: "preview")
-                }
-                selectedItemPaths.subtract(result.deletedPaths)
-                if let primary = primarySelectedPath, result.deletedPaths.contains(primary) {
-                    primarySelectedPath = selectedItemPaths.first
-                }
-                if let gid = selectedGroupID,
-                   let group = projection.groupByID[gid],
-                   group.items.allSatisfy({ result.deletedPaths.contains($0.filePath) }) {
-                    selectedGroupID = nil
-                }
-                if let gid = openedGroupID,
-                   let group = projection.groupByID[gid],
-                   group.items.allSatisfy({ result.deletedPaths.contains($0.filePath) }) {
-                    openedGroupID = nil
-                }
-                if selectedItemPaths.isEmpty {
-                    selectionAnchorEntryID = nil
-                }
-                syncTableSelectionFromBrowser()
-            }
+            handleRemovedModelPaths(result.deletedPaths)
 
             scanner.statusMessage = result.statusSummary
 
@@ -1994,6 +2064,34 @@ struct ContentView: View {
                 deletionErrorMessage = errorMessage
             }
         }
+    }
+
+    private func handleRemovedModelPaths(_ removedPaths: Set<String>) {
+        guard !removedPaths.isEmpty else { return }
+        thumbnailService.invalidateThumbnails(for: removedPaths)
+        vlmService.suggestions.removeAll { removedPaths.contains($0.itemFilePath) }
+        if let previewPath = previewWindowState.filePath, removedPaths.contains(previewPath) {
+            previewWindowState.filePath = nil
+            dismissWindow(id: "preview")
+        }
+        selectedItemPaths.subtract(removedPaths)
+        if let primary = primarySelectedPath, removedPaths.contains(primary) {
+            primarySelectedPath = selectedItemPaths.first
+        }
+        if let gid = selectedGroupID,
+           let group = projection.groupByID[gid],
+           group.items.allSatisfy({ removedPaths.contains($0.filePath) }) {
+            selectedGroupID = nil
+        }
+        if let gid = openedGroupID,
+           let group = projection.groupByID[gid],
+           group.items.allSatisfy({ removedPaths.contains($0.filePath) }) {
+            openedGroupID = nil
+        }
+        if selectedItemPaths.isEmpty {
+            selectionAnchorEntryID = nil
+        }
+        syncTableSelectionFromBrowser()
     }
 
     private var emptyBrowserView: some View {
@@ -2014,7 +2112,7 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 Button {
                     Task {
-                        await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+                        await performLibraryRefreshScan()
                     }
                 } label: {
                     Label("Scan Spotlight & Folders", systemImage: "magnifyingglass")
@@ -2121,8 +2219,7 @@ struct ContentView: View {
                     Divider()
 
                     Button {
-                        let folderURL = opened.primaryItem.fileURL.deletingLastPathComponent()
-                        NSWorkspace.shared.open(folderURL)
+                        NSWorkspace.shared.open(opened.containerFolderURL)
                     } label: {
                         Label("Reveal Folder in Finder", systemImage: "folder")
                     }
@@ -2169,7 +2266,7 @@ struct ContentView: View {
 
             ScanToolbarButton(scanner: scanner) {
                 Task {
-                    await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+                    await performLibraryRefreshScan()
                 }
             }
 
@@ -2210,7 +2307,11 @@ struct ContentView: View {
                 Divider()
 
                 Button {
-                    _ = scanner.pruneMissingFiles(context: modelContext)
+                    let removedPaths = scanner.pruneMissingFilePaths(context: modelContext)
+                    handleRemovedModelPaths(removedPaths)
+                    if !removedPaths.isEmpty {
+                        projectionRefreshGeneration += 1
+                    }
                 } label: {
                     Label("Prune Missing Files from Library", systemImage: "trash.slash")
                 }
@@ -2418,6 +2519,10 @@ struct ContentView: View {
         }
 
         await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+        handleRemovedModelPaths(scanner.lastScanRemovedPaths)
+        if !scanner.lastScanRemovedPaths.isEmpty {
+            projectionRefreshGeneration += 1
+        }
 
         if primarySelectedPath == nil {
             let refreshed = (try? modelContext.fetch(
@@ -2445,7 +2550,7 @@ struct ContentView: View {
         commandController.onAddWatchedFolder = { promptAddWatchedFolder() }
         commandController.onScanFiles = {
             Task {
-                await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+                await performLibraryRefreshScan()
             }
         }
         commandController.onFocusSearch = {
@@ -2496,6 +2601,50 @@ struct ContentView: View {
         commandController.onDeleteSelected = {
             handleDeleteSelectedCommand()
         }
+    }
+
+    private func activePriorityScanFolders() -> [PriorityScanFolder] {
+        var targets: [PriorityScanFolder] = []
+        let activeGroup = openedGroupID.flatMap { projection.groupByID[$0] }
+            ?? selectedGroupID.flatMap { projection.groupByID[$0] }
+            ?? resolveSelectedItem(in: projection.displayedItems).flatMap { projection.groupByItemPath[$0.filePath] }
+
+        if let group = activeGroup {
+            targets.append(
+                PriorityScanFolder(
+                    url: group.containerFolderURL,
+                    recursive: group.reason == .projectFolder
+                )
+            )
+        } else if let activeItem = resolveSelectedItem(in: projection.displayedItems) {
+            targets.append(
+                PriorityScanFolder(
+                    url: activeItem.fileURL.deletingLastPathComponent(),
+                    recursive: false
+                )
+            )
+        }
+
+        if case .folder(let folderPath) = sidebarFilter {
+            targets.append(
+                PriorityScanFolder(
+                    url: URL(fileURLWithPath: folderPath, isDirectory: true),
+                    recursive: true
+                )
+            )
+        }
+        return targets
+    }
+
+    private func performLibraryRefreshScan() async {
+        let priorityFolders = activePriorityScanFolders()
+        await scanner.performFullScan(
+            context: modelContext,
+            includeSpotlight: true,
+            priorityFolders: priorityFolders
+        )
+        handleRemovedModelPaths(scanner.lastScanRemovedPaths)
+        projectionRefreshGeneration += 1
     }
 
     private func promptAddWatchedFolder() {
