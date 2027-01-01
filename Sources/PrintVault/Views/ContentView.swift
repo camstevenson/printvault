@@ -552,11 +552,23 @@ struct ContentView: View {
                 onAddWatchedFolder: { promptAddWatchedFolder() },
                 onScanFolder: {
                     Task {
+                        scanner.lastScanNewCount = 0
+                        scanner.lastScanRemovedPaths = []
                         let priorityFolders = activePriorityScanFolders()
                         if !priorityFolders.isEmpty {
                             await scanner.scanPriorityFolders(priorityFolders, context: modelContext)
                         }
                         await scanner.scanWatchedFolders(context: modelContext)
+                        let prunedPriority = await scanner.pruneMissingFilesAsync(
+                            context: modelContext,
+                            scopeFolderPaths: priorityFolders.map(\.url.path),
+                            respectUnavailableVolumes: true,
+                            updateStatusMessage: false
+                        )
+                        if !prunedPriority.isEmpty {
+                            scanner.lastScanRemovedPaths.formUnion(prunedPriority)
+                        }
+                        handleRemovedModelPaths(scanner.lastScanRemovedPaths)
                         await scanner.analyzeUnprocessedMeshes(context: modelContext)
                         projectionRefreshGeneration += 1
                     }
@@ -2044,32 +2056,7 @@ struct ContentView: View {
                 context: modelContext
             )
 
-            if !result.deletedPaths.isEmpty {
-                thumbnailService.invalidateThumbnails(for: result.deletedPaths)
-                vlmService.suggestions.removeAll { result.deletedPaths.contains($0.itemFilePath) }
-                if let previewPath = previewWindowState.filePath, result.deletedPaths.contains(previewPath) {
-                    previewWindowState.filePath = nil
-                    dismissWindow(id: "preview")
-                }
-                selectedItemPaths.subtract(result.deletedPaths)
-                if let primary = primarySelectedPath, result.deletedPaths.contains(primary) {
-                    primarySelectedPath = selectedItemPaths.first
-                }
-                if let gid = selectedGroupID,
-                   let group = projection.groupByID[gid],
-                   group.items.allSatisfy({ result.deletedPaths.contains($0.filePath) }) {
-                    selectedGroupID = nil
-                }
-                if let gid = openedGroupID,
-                   let group = projection.groupByID[gid],
-                   group.items.allSatisfy({ result.deletedPaths.contains($0.filePath) }) {
-                    openedGroupID = nil
-                }
-                if selectedItemPaths.isEmpty {
-                    selectionAnchorEntryID = nil
-                }
-                syncTableSelectionFromBrowser()
-            }
+            handleRemovedModelPaths(result.deletedPaths)
 
             scanner.statusMessage = result.statusSummary
 
@@ -2077,6 +2064,34 @@ struct ContentView: View {
                 deletionErrorMessage = errorMessage
             }
         }
+    }
+
+    private func handleRemovedModelPaths(_ removedPaths: Set<String>) {
+        guard !removedPaths.isEmpty else { return }
+        thumbnailService.invalidateThumbnails(for: removedPaths)
+        vlmService.suggestions.removeAll { removedPaths.contains($0.itemFilePath) }
+        if let previewPath = previewWindowState.filePath, removedPaths.contains(previewPath) {
+            previewWindowState.filePath = nil
+            dismissWindow(id: "preview")
+        }
+        selectedItemPaths.subtract(removedPaths)
+        if let primary = primarySelectedPath, removedPaths.contains(primary) {
+            primarySelectedPath = selectedItemPaths.first
+        }
+        if let gid = selectedGroupID,
+           let group = projection.groupByID[gid],
+           group.items.allSatisfy({ removedPaths.contains($0.filePath) }) {
+            selectedGroupID = nil
+        }
+        if let gid = openedGroupID,
+           let group = projection.groupByID[gid],
+           group.items.allSatisfy({ removedPaths.contains($0.filePath) }) {
+            openedGroupID = nil
+        }
+        if selectedItemPaths.isEmpty {
+            selectionAnchorEntryID = nil
+        }
+        syncTableSelectionFromBrowser()
     }
 
     private var emptyBrowserView: some View {
@@ -2292,7 +2307,11 @@ struct ContentView: View {
                 Divider()
 
                 Button {
-                    _ = scanner.pruneMissingFiles(context: modelContext)
+                    let removedPaths = scanner.pruneMissingFilePaths(context: modelContext)
+                    handleRemovedModelPaths(removedPaths)
+                    if !removedPaths.isEmpty {
+                        projectionRefreshGeneration += 1
+                    }
                 } label: {
                     Label("Prune Missing Files from Library", systemImage: "trash.slash")
                 }
@@ -2500,6 +2519,10 @@ struct ContentView: View {
         }
 
         await scanner.performFullScan(context: modelContext, includeSpotlight: true)
+        handleRemovedModelPaths(scanner.lastScanRemovedPaths)
+        if !scanner.lastScanRemovedPaths.isEmpty {
+            projectionRefreshGeneration += 1
+        }
 
         if primarySelectedPath == nil {
             let refreshed = (try? modelContext.fetch(
@@ -2620,6 +2643,7 @@ struct ContentView: View {
             includeSpotlight: true,
             priorityFolders: priorityFolders
         )
+        handleRemovedModelPaths(scanner.lastScanRemovedPaths)
         projectionRefreshGeneration += 1
     }
 

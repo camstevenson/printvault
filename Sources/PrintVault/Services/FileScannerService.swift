@@ -66,6 +66,7 @@ public final class FileScannerService {
     public var isAnalyzingMeshes: Bool = false
     public var statusMessage: LocalizedStringResource = "Ready"
     public var lastScanNewCount: Int = 0
+    public var lastScanRemovedPaths: Set<String> = []
     public var analyzedProgress: Double = 0
 
     private var metadataQuery: NSMetadataQuery?
@@ -74,6 +75,10 @@ public final class FileScannerService {
 
     public var isBusy: Bool {
         isScanningSpotlight || isScanningFolders
+    }
+
+    public var lastScanRemovedCount: Int {
+        lastScanRemovedPaths.count
     }
 
     private func saveContext(_ context: ModelContext, operation: String) {
@@ -102,12 +107,30 @@ public final class FileScannerService {
     ) async {
         guard !isBusy else { return }
         lastScanNewCount = 0
+        lastScanRemovedPaths = []
         if !priorityFolders.isEmpty {
             await scanPriorityFolders(priorityFolders, context: context)
         }
         await scanWatchedFolders(context: context)
         if includeSpotlight {
             await runSpotlightQuery(context: context)
+        }
+        let prunedPaths = await pruneMissingFilesAsync(
+            context: context,
+            scopeFolderPaths: nil,
+            respectUnavailableVolumes: true,
+            updateStatusMessage: false
+        )
+        if !prunedPaths.isEmpty {
+            lastScanRemovedPaths.formUnion(prunedPaths)
+        }
+        if !lastScanRemovedPaths.isEmpty {
+            let removedCount = lastScanRemovedPaths.count
+            if lastScanNewCount > 0 {
+                statusMessage = "Scan finished (\(lastScanNewCount) added, \(removedCount) removed)."
+            } else {
+                statusMessage = "Removed ^[\(removedCount) missing file](inflect: true) from library."
+            }
         }
         await analyzeUnprocessedMeshes(context: context)
     }
@@ -202,10 +225,12 @@ public final class FileScannerService {
         }
 
         var totalAdded = 0
+        var scannedFolderPaths: [String] = []
         for folder in folders {
             if Task.isCancelled { break }
             let folderURL = folder.url
             guard FileManager.default.fileExists(atPath: folder.path) else { continue }
+            scannedFolderPaths.append(folder.path)
             statusMessage = "Scanning \(folder.displayName)..."
 
             let candidates = await Self.enumerateFolderRecursivelyAsync(at: folderURL, source: .watchedFolder)
@@ -218,11 +243,28 @@ public final class FileScannerService {
             totalAdded += added
         }
 
+        let prunedPaths = await pruneMissingFilesAsync(
+            context: context,
+            scopeFolderPaths: scannedFolderPaths,
+            respectUnavailableVolumes: true,
+            updateStatusMessage: false
+        )
+        if !prunedPaths.isEmpty {
+            lastScanRemovedPaths.formUnion(prunedPaths)
+        }
+
         saveContext(context, operation: "watched folder scan")
         lastScanNewCount += totalAdded
-        statusMessage = lastScanNewCount > 0
-            ? "Added ^[\(lastScanNewCount) new 3D model](inflect: true) from folders."
-            : "Watched folders up to date."
+        let removedCount = lastScanRemovedPaths.count
+        if lastScanNewCount > 0 && removedCount > 0 {
+            statusMessage = "Updated library (\(lastScanNewCount) added, \(removedCount) removed)."
+        } else if lastScanNewCount > 0 {
+            statusMessage = "Added ^[\(lastScanNewCount) new 3D model](inflect: true) from folders."
+        } else if removedCount > 0 {
+            statusMessage = "Removed ^[\(removedCount) missing file](inflect: true) from library."
+        } else {
+            statusMessage = "Watched folders up to date."
+        }
     }
 
     // MARK: - Spotlight (NSMetadataQuery) System-Wide Discovery
@@ -398,21 +440,195 @@ public final class FileScannerService {
         return removed
     }
 
+    /// Normalizes `/private/var`, `/private/tmp`, and `/private/etc` prefixes so paths returned by
+    /// `FileManager.enumerator` still match user-selected folder URLs even after a file is deleted on disk.
+    private nonisolated static func normalizedComparisonPath(_ path: String) -> String {
+        let standardized = (path as NSString).standardizingPath
+        if standardized.hasPrefix("/private/var/") || standardized == "/private/var"
+            || standardized.hasPrefix("/private/tmp/") || standardized == "/private/tmp"
+            || standardized.hasPrefix("/private/etc/") || standardized == "/private/etc" {
+            return String(standardized.dropFirst("/private".count))
+        }
+        return standardized
+    }
+
+    /// Expands folder paths to include their normalized and symlink-resolved forms so boundary checks match
+    /// paths produced by `FileManager.enumerator` as well as user-selected URLs.
+    private nonisolated static func expandedFolderPaths(_ folderPaths: [String]) -> [String] {
+        var expanded: [String] = []
+        expanded.reserveCapacity(folderPaths.count * 2)
+        var seen = Set<String>()
+        for path in folderPaths {
+            let normalized = normalizedComparisonPath(path)
+            if seen.insert(normalized).inserted {
+                expanded.append(normalized)
+            }
+            let resolved = normalizedComparisonPath(URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
+            if seen.insert(resolved).inserted {
+                expanded.append(resolved)
+            }
+        }
+        return expanded
+    }
+
+    private nonisolated static func matchesAnyFolder(_ filePath: String, expandedFolders: [String]) -> Bool {
+        let normalizedFile = normalizedComparisonPath(filePath)
+        if expandedFolders.contains(where: { matchesFolder(normalizedFile, folderPath: $0) }) {
+            return true
+        }
+        let resolvedFile = normalizedComparisonPath(URL(fileURLWithPath: filePath).resolvingSymlinksInPath().path)
+        if resolvedFile != normalizedFile {
+            return expandedFolders.contains(where: { matchesFolder(resolvedFile, folderPath: $0) })
+        }
+        return false
+    }
+
+    /// Returns `true` when `filePath` is safe to auto-prune during refresh scans:
+    /// - The file does not exist on disk and has no macOS iCloud evicted placeholder (`.\(name).icloud`).
+    /// - If it lives on an external/network volume (`/Volumes/<Name>/...`), that volume is still mounted.
+    /// - If it belongs to one or more configured watched folders, at least one matching watched folder root still exists on disk.
+    public nonisolated static func shouldAutoPruneMissingFile(
+        at filePath: String,
+        watchedFolderPaths: [String] = []
+    ) -> Bool {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: filePath) else { return false }
+
+        let url = URL(fileURLWithPath: filePath)
+        let icloudPlaceholder = url
+            .deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).icloud")
+            .path
+        if fm.fileExists(atPath: icloudPlaceholder) {
+            return false
+        }
+
+        let standardized = normalizedComparisonPath(filePath)
+        if standardized.hasPrefix("/Volumes/") {
+            let remainder = standardized.dropFirst("/Volumes/".count)
+            if let volumeName = remainder.split(separator: "/", maxSplits: 1).first, !volumeName.isEmpty {
+                let volumeRoot = "/Volumes/\(volumeName)"
+                if !fm.fileExists(atPath: volumeRoot) {
+                    return false
+                }
+            }
+        }
+
+        let expandedWatched = expandedFolderPaths(watchedFolderPaths)
+        let resolvedFile = normalizedComparisonPath(url.resolvingSymlinksInPath().path)
+        let matchingWatchedRoots = expandedWatched.filter {
+            matchesFolder(standardized, folderPath: $0) || matchesFolder(resolvedFile, folderPath: $0)
+        }
+        if !matchingWatchedRoots.isEmpty {
+            let hasAccessibleRoot = matchingWatchedRoots.contains { fm.fileExists(atPath: $0) }
+            if !hasAccessibleRoot {
+                return false
+            }
+        }
+
+        return true
+    }
+
     @discardableResult
     public func pruneMissingFiles(context: ModelContext) -> Int {
+        pruneMissingFilePaths(
+            context: context,
+            respectUnavailableVolumes: false,
+            updateStatusMessage: true
+        ).count
+    }
+
+    @discardableResult
+    public func pruneMissingFilePaths(
+        context: ModelContext,
+        scopeFolderPaths: [String]? = nil,
+        respectUnavailableVolumes: Bool = false,
+        updateStatusMessage: Bool = true
+    ) -> Set<String> {
         let items = (try? context.fetch(FetchDescriptor<PrintFileItem>())) ?? []
-        var removed = 0
-        for item in items where !item.fileExistsOnDisk {
-            context.delete(item)
-            removed += 1
+        let watchedPaths = (try? context.fetch(FetchDescriptor<WatchedFolder>()))?.map(\.path) ?? []
+        let expandedScope = scopeFolderPaths.map { Self.expandedFolderPaths($0) }
+        let fm = FileManager.default
+        var removedPaths = Set<String>()
+
+        for item in items {
+            if let expandedScope {
+                guard !expandedScope.isEmpty,
+                      Self.matchesAnyFolder(item.filePath, expandedFolders: expandedScope) else {
+                    continue
+                }
+            }
+            let shouldRemove: Bool = respectUnavailableVolumes
+                ? Self.shouldAutoPruneMissingFile(at: item.filePath, watchedFolderPaths: watchedPaths)
+                : !fm.fileExists(atPath: item.filePath)
+            if shouldRemove {
+                removedPaths.insert(item.filePath)
+                context.delete(item)
+            }
         }
-        if removed > 0 {
+
+        if !removedPaths.isEmpty {
             saveContext(context, operation: "pruning missing files")
-            statusMessage = "Removed ^[\(removed) missing file](inflect: true) from library."
-        } else {
+            if updateStatusMessage {
+                statusMessage = "Removed ^[\(removedPaths.count) missing file](inflect: true) from library."
+            }
+        } else if updateStatusMessage {
             statusMessage = "All library files are present on disk."
         }
-        return removed
+        return removedPaths
+    }
+
+    @discardableResult
+    public func pruneMissingFilesAsync(
+        context: ModelContext,
+        scopeFolderPaths: [String]? = nil,
+        respectUnavailableVolumes: Bool = true,
+        updateStatusMessage: Bool = false
+    ) async -> Set<String> {
+        if let scopeFolderPaths, scopeFolderPaths.isEmpty {
+            return []
+        }
+
+        let items = (try? context.fetch(FetchDescriptor<PrintFileItem>())) ?? []
+        guard !items.isEmpty else { return [] }
+
+        let watchedPaths = (try? context.fetch(FetchDescriptor<WatchedFolder>()))?.map(\.path) ?? []
+        let expandedScope = scopeFolderPaths.map { Self.expandedFolderPaths($0) }
+        let candidatePaths: [String] = items.compactMap { item in
+            if let expandedScope,
+               !Self.matchesAnyFolder(item.filePath, expandedFolders: expandedScope) {
+                return nil
+            }
+            return item.filePath
+        }
+        guard !candidatePaths.isEmpty else { return [] }
+
+        let missingPaths = await Self.findMissingFilePathsAsync(
+            filePaths: candidatePaths,
+            watchedFolderPaths: watchedPaths,
+            respectUnavailableVolumes: respectUnavailableVolumes
+        )
+        guard !Task.isCancelled, !missingPaths.isEmpty else {
+            if updateStatusMessage && !Task.isCancelled {
+                statusMessage = "All library files are present on disk."
+            }
+            return []
+        }
+
+        let currentItems = (try? context.fetch(FetchDescriptor<PrintFileItem>())) ?? []
+        var removedPaths = Set<String>()
+        for item in currentItems where missingPaths.contains(item.filePath) {
+            removedPaths.insert(item.filePath)
+            context.delete(item)
+        }
+
+        if !removedPaths.isEmpty {
+            saveContext(context, operation: "pruning missing files")
+            if updateStatusMessage {
+                statusMessage = "Removed ^[\(removedPaths.count) missing file](inflect: true) from library."
+            }
+        }
+        return removedPaths
     }
 
     // MARK: - Candidate Ingestion & Smart Auto-Categorization
@@ -630,13 +846,34 @@ public final class FileScannerService {
         enumerateFolder(at: folderURL, recursive: recursive, source: source)
     }
 
+    private nonisolated static func findMissingFilePathsAsync(
+        filePaths: [String],
+        watchedFolderPaths: [String],
+        respectUnavailableVolumes: Bool
+    ) async -> Set<String> {
+        var missing = Set<String>()
+        let fm = FileManager.default
+        for path in filePaths {
+            if Task.isCancelled { break }
+            let shouldRemove: Bool = respectUnavailableVolumes
+                ? shouldAutoPruneMissingFile(at: path, watchedFolderPaths: watchedFolderPaths)
+                : !fm.fileExists(atPath: path)
+            if shouldRemove {
+                missing.insert(path)
+            }
+        }
+        return missing
+    }
+
     private nonisolated static func buildSpotlightCandidatesAsync(
         from rawItems: [(path: String, size: Int64, modDate: Date, whereFroms: [String])]
     ) async -> [DiscoveredFileCandidate] {
         var candidates: [DiscoveredFileCandidate] = []
         candidates.reserveCapacity(rawItems.count)
+        let fm = FileManager.default
         for entry in rawItems {
             if Task.isCancelled { break }
+            guard fm.fileExists(atPath: entry.path) else { continue }
             let url = URL(fileURLWithPath: entry.path)
             let tags = FinderTagService.readTags(for: url)
             let provenance = DownloadProvenanceService.readProvenance(
@@ -788,6 +1025,7 @@ public final class FileScannerService {
     public nonisolated static func shouldSkipPath(_ path: String) -> Bool {
         let ignoredSegments = [
             "/.Trash/",
+            "/.Trashes/",
             "/Library/Caches/",
             "/Library/Application Support/CrashReporter/",
             "/node_modules/",

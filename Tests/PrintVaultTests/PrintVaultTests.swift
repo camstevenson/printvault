@@ -2495,4 +2495,135 @@ struct PrintVaultTests {
         let queuedItem = makePart("QueuedOnly", status: .queued)
         #expect(BrowserTableRow.item(queuedItem).sortPrintStatusRank < BrowserTableRow.group(doneGroup).sortPrintStatusRank)
     }
+
+    // MARK: - Refresh Pruning of Deleted Files (Issue #6)
+
+    @Test("performFullScan and scanWatchedFolders automatically remove files deleted on disk and update groups")
+    @MainActor
+    func refreshScanPrunesDeletedModelFiles() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchedDir = dir.appendingPathComponent("Watched", isDirectory: true)
+        let projectDir = watchedDir.appendingPathComponent("RobotSet", isDirectory: true)
+        let outsideDir = dir.appendingPathComponent("ManualImports", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+        let boxTris = SampleMeshGenerator.makeBoxTriangles(min: .zero, max: SIMD3<Float>(10, 10, 10))
+        let part1URL = projectDir.appendingPathComponent("robot_head.stl")
+        let part2URL = projectDir.appendingPathComponent("robot_torso.stl")
+        let part3URL = projectDir.appendingPathComponent("robot_arm.stl")
+        let manualURL = outsideDir.appendingPathComponent("standalone_clip.stl")
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Head", to: part1URL))
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Torso", to: part2URL))
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Arm", to: part3URL))
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Clip", to: manualURL))
+
+        let schema = Schema([PrintFileItem.self, PrintCategory.self, WatchedFolder.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let ctx = container.mainContext
+        ctx.insert(WatchedFolder(path: watchedDir.path, displayName: "Watched"))
+        try ctx.save()
+
+        let scanner = FileScannerService()
+        await scanner.scanWatchedFolders(context: ctx)
+        _ = await scanner.importURLs([manualURL], into: ctx)
+
+        let initialItems = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        #expect(initialItems.count == 4)
+
+        // 1) Delete one file inside the watched folder and run scanWatchedFolders ("Scan Folder Now")
+        try FileManager.default.removeItem(at: part3URL)
+        scanner.lastScanRemovedPaths = []
+        await scanner.scanWatchedFolders(context: ctx)
+        #expect(scanner.lastScanRemovedCount == 1)
+        #expect(scanner.lastScanRemovedPaths.allSatisfy { URL(fileURLWithPath: $0).lastPathComponent == "robot_arm.stl" })
+
+        let afterWatchedScan = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        #expect(Set(afterWatchedScan.map(\.fileName)) == Set(["robot_head.stl", "robot_torso.stl", "standalone_clip.stl"]))
+
+        // 2) Delete another watched file AND the manually imported file outside watched folders, then run performFullScan
+        try FileManager.default.removeItem(at: part2URL)
+        try FileManager.default.removeItem(at: manualURL)
+
+        await scanner.performFullScan(context: ctx, includeSpotlight: false)
+        #expect(scanner.lastScanRemovedCount == 2)
+        #expect(Set(scanner.lastScanRemovedPaths.map { URL(fileURLWithPath: $0).lastPathComponent }) == Set(["robot_torso.stl", "standalone_clip.stl"]))
+
+        let afterFullScan = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        #expect(afterFullScan.map(\.fileName) == ["robot_head.stl"])
+    }
+
+    @Test("shouldAutoPruneMissingFile guards iCloud placeholders, unmounted volumes, and unavailable watched roots")
+    @MainActor
+    func autoPruneSafetyGuards() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let boxTris = SampleMeshGenerator.makeBoxTriangles(min: .zero, max: SIMD3<Float>(10, 10, 10))
+        let existingURL = dir.appendingPathComponent("present.stl")
+        #expect(SampleMeshGenerator.writeBinarySTL(triangles: boxTris, headerText: "Present", to: existingURL))
+
+        // Present file must never be pruned
+        #expect(FileScannerService.shouldAutoPruneMissingFile(at: existingURL.path) == false)
+
+        // Deleted file in an existing local folder is safe to auto-prune
+        let deletedURL = dir.appendingPathComponent("deleted.stl")
+        #expect(FileScannerService.shouldAutoPruneMissingFile(at: deletedURL.path, watchedFolderPaths: [dir.path]) == true)
+
+        // iCloud evicted placeholder (.<name>.icloud) must NOT be auto-pruned
+        let evictedURL = dir.appendingPathComponent("cloud_model.3mf")
+        let placeholderURL = dir.appendingPathComponent(".cloud_model.3mf.icloud")
+        try Data("placeholder".utf8).write(to: placeholderURL)
+        #expect(FileScannerService.shouldAutoPruneMissingFile(at: evictedURL.path, watchedFolderPaths: [dir.path]) == false)
+
+        // Unmounted external volume under /Volumes/<Missing> must NOT be auto-pruned
+        let unmountedPath = "/Volumes/PrintVault_Unmounted_\(UUID().uuidString)/Dragon.stl"
+        #expect(FileScannerService.shouldAutoPruneMissingFile(at: unmountedPath) == false)
+
+        // Missing watched folder root must NOT auto-prune its children during automatic refresh
+        let missingRoot = dir.appendingPathComponent("DisconnectedRoot", isDirectory: true).path
+        let childInMissingRoot = "\(missingRoot)/Bracket.stl"
+        #expect(FileScannerService.shouldAutoPruneMissingFile(at: childInMissingRoot, watchedFolderPaths: [missingRoot]) == false)
+
+        // Verify performFullScan preserves an item on an unmounted volume while pruning a truly deleted local file,
+        // and manual pruneMissingFiles still removes all missing items when explicitly requested.
+        let schema = Schema([PrintFileItem.self, PrintCategory.self, WatchedFolder.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let ctx = container.mainContext
+        let deletedItem = PrintFileItem(
+            filePath: deletedURL.path,
+            fileName: deletedURL.lastPathComponent,
+            fileExtension: "stl",
+            fileSize: 100,
+            dateModified: Date()
+        )
+        let unmountedItem = PrintFileItem(
+            filePath: unmountedPath,
+            fileName: "Dragon.stl",
+            fileExtension: "stl",
+            fileSize: 100,
+            dateModified: Date()
+        )
+        ctx.insert(deletedItem)
+        ctx.insert(unmountedItem)
+        try ctx.save()
+
+        let scanner = FileScannerService()
+        await scanner.performFullScan(context: ctx, includeSpotlight: false)
+        let afterAutoPrune = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        #expect(afterAutoPrune.map(\.filePath) == [unmountedPath])
+
+        let manuallyRemoved = scanner.pruneMissingFiles(context: ctx)
+        #expect(manuallyRemoved == 1)
+        let afterManualPrune = try ctx.fetch(FetchDescriptor<PrintFileItem>())
+        #expect(afterManualPrune.isEmpty)
+    }
 }
